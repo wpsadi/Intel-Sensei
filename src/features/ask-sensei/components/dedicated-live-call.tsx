@@ -54,6 +54,17 @@ export function useDedicatedLiveCall(scope: string | null, options: DedicatedLiv
     transcript.current = options.onTranscript
     toolSteps.current = options.onTool
   })
+  // What the call was told at start; when the widget's instructions change mid-call (another note opened), it is told the new ones.
+  const toldInstructions = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!call.current || state !== 'live' || instructions === toldInstructions.current) return
+    toldInstructions.current = instructions
+    if (instructions) {
+      call.current.updateContext(
+        `Update from the app, newer than anything above. This replaces the earlier screen description; the call carries on:\n\n${instructions}`,
+      )
+    }
+  }, [instructions, state])
   useEffect(() => {
     progressSinks.set(session, (id, progress) => call.current?.reportToolProgress(id, progress))
     return () => void progressSinks.delete(session)
@@ -112,6 +123,7 @@ export function useDedicatedLiveCall(scope: string | null, options: DedicatedLiv
         .join('\n\n'),
     })
     call.current = instance
+    toldInstructions.current = instructions
     try {
       await instance.start()
     } catch (error) {

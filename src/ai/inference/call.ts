@@ -239,6 +239,20 @@ export class LiveCall {
     }
   }
 
+  /**
+   * Tells the call something new without making Sensei speak: the context is added to the conversation and no reply is
+   * asked for. Used when what the user has open changes while the call stays connected.
+   */
+  updateContext(text: string) {
+    if (this.stopped || !this.session) return false
+    try {
+      this.session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: false })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** Adds a milestone to the pending tool, letting Live speak when idle while the agent keeps working. */
   reportToolProgress(id: string, progress: AgentProgress) {
     const running = this.runningTools.get(id)

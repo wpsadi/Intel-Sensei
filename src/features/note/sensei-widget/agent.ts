@@ -21,6 +21,8 @@ import { SNOTE_AGENT_CONTEXT_LIMIT } from '@/constants/ai'
 
 import { widgetChatsRepo } from '../db/repo'
 import type { ChatAttachment, ChatSearch, ChatToolStep, WidgetChat, WidgetMessage } from '../db/types'
+import { pageTitle } from '../editor/nodes/page-utils'
+import { useNoteStore } from '../note.store'
 import { type NoteToolContext, buildNoteTools } from '../webmcp/note-tools'
 import { workspaceMap } from '../webmcp/tools'
 import { createPasteFileTool } from './paste-file'
@@ -171,8 +173,9 @@ export function createNoteLiveTools(): Record<string, Tool> {
 export const noteScreenMap = (noteTitle?: string) =>
   [
     noteTitle
-      ? `The user has the note "${noteTitle}" open in S-Note. When they say "this note" or "here" they mean it; block tools act on it when you pass no note.`
+      ? `The user has the note "${noteTitle}" open in S-Note. When they say "this note" or "here" they mean this one; block tools act on it when you pass no note.`
       : 'No note is open in S-Note right now.',
+    'The open note can change during a call, and the call stays connected when it does; you are sent a fresh description each time. If unsure which note is open, call list_notes, which says.',
     'You cannot see the note up front. Before you say what it contains, or change it, read it with list_blocks or read_note. A question that has nothing to do with the notes needs no tools.',
     ...NOTE_EDIT_INSTRUCTIONS,
     workspaceMap(noteCtx.currentPageId),
@@ -388,6 +391,9 @@ async function runSensei({
     ),
   )
   const memoryBlock = await memoryPrompt({ chatId, scope: memoryScope.snote(noteCtx.currentPageId) }).catch(() => '')
+  // The note on screen now, not the one the first message of a queued run started on.
+  const openPage = noteCtx.currentPageId ? useNoteStore.getState().pages[noteCtx.currentPageId] : undefined
+  const openTitle = openPage ? pageTitle(openPage.title) : noteTitle
   for (const t of await loadTools(() => noteCtx)) {
     calls[t.name] = t.call
     tools[t.name] = { description: t.description, schema: t.inputSchema }
@@ -413,7 +419,7 @@ async function runSensei({
       key: picked.key,
       baseURL: picked.baseURL,
       model: picked.model,
-      instructions: instructions(noteTitle, memoryBlock, skillsBlock, workspaceMap(noteCtx.currentPageId)),
+      instructions: instructions(openTitle, memoryBlock, skillsBlock, workspaceMap(noteCtx.currentPageId)),
       tools,
       // Notes, blocks, databases, files and web: the model picks the tools the request needs.
       toolSelect: {
@@ -472,7 +478,8 @@ async function runSensei({
             id: part.toolCallId,
             name: part.toolName,
             label: stepLabel(part.toolName),
-            detail: failed ? 'Failed' : asText(part.output).slice(0, 1200) || previous?.detail,
+            // Show what the call worked on, never the raw result: it is JSON the user has no use for.
+            detail: failed ? 'Failed' : previous?.detail,
             status: failed ? 'failed' : 'done',
           })
         } else if (part.type === 'tool-error') {

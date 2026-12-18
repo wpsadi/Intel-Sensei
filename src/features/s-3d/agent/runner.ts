@@ -2,9 +2,9 @@ import { type ModelMessage, asSchema } from 'ai'
 import { toast } from 'sonner'
 import { create } from 'zustand'
 
+import { MAX_AGENT_STEPS } from '@/ai/agent-limits'
 import { generateChatTitle, generateFileTitle } from '@/ai/inference/title'
 import { MEMORY_INSTRUCTIONS, createMemoryTool, memoryPrompt, memoryScope } from '@/ai/memory'
-import { MAX_AGENT_STEPS } from '@/ai/agent-limits'
 import { AI_MODELS, type Provider, toolSelectorChoice } from '@/ai/providers'
 import { isModelMedia, warmForFiles } from '@/ai/sandbox/attachments'
 import { holdSandbox, sandboxUnavailable } from '@/ai/sandbox/client'
@@ -83,10 +83,6 @@ const secs = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000)
 
 /** Tool names as plain words for the steps list, e.g. "add_frame" → "Add frame". */
 const stepLabel = (name: string) => name.charAt(0).toUpperCase() + name.slice(1).replace(/_/g, ' ')
-const resultDetail = (value: unknown) => {
-  const text = typeof value === 'string' ? value : JSON.stringify(value)
-  return text && text.length > 1200 ? `${text.slice(0, 1200)}…` : text
-}
 
 /**
  * Agent runs live here, outside the panel, so it keeps going when the panel unmounts (e.g. switching to the
@@ -600,7 +596,7 @@ export async function runAgent(
                     id: `v${round}-${part.toolCallId}`,
                     name: part.toolName,
                     label: label(part.toolName),
-                    detail: resultDetail(part.output),
+                    detail: steps.find((x) => x.id === `v${round}-${part.toolCallId}`)?.detail,
                     status: 'done',
                   })
                 else if (part.type === 'tool-error')
@@ -747,7 +743,7 @@ export async function runAgent(
                   id: part.toolCallId,
                   name: part.toolName,
                   label: stepLabel(part.toolName),
-                  detail: resultDetail(part.output),
+                  detail: steps.find((x) => x.id === part.toolCallId)?.detail,
                   status: 'done',
                 })
               } else if (part.type === 'tool-error') {

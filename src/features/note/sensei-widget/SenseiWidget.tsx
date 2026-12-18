@@ -26,8 +26,8 @@ import { ChatReasoning } from '@/features/ask-sensei/components/chat-reasoning'
 import { ChatSearches } from '@/features/ask-sensei/components/chat-searches'
 import { LiveAurora } from '@/features/ask-sensei/components/live-aurora'
 import { turnExtras, useLiveChatScope, useLiveTranscript } from '@/features/ask-sensei/components/live-transcript'
-import { SentAttachments } from '@/features/ask-sensei/components/use-attachments'
 import { Markdown } from '@/features/ask-sensei/components/markdown'
+import { SentAttachments } from '@/features/ask-sensei/components/use-attachments'
 
 import { widgetChatsRepo } from '../db/repo'
 import type { ChatAttachment, WidgetChat } from '../db/types'
@@ -79,7 +79,16 @@ export function SenseiWidget() {
     const known = chat.messages.some((message) => message.id === turn.id)
     const messages = known
       ? chat.messages.map((message) => (message.id === turn.id ? { ...message, content: turn.text, ...turnExtras(turn) } : message))
-      : [...chat.messages, { id: turn.id, role: turn.role, content: turn.text, ...(turn.attachments && { attachments: turn.attachments }), ...turnExtras(turn) }]
+      : [
+          ...chat.messages,
+          {
+            id: turn.id,
+            role: turn.role,
+            content: turn.text,
+            ...(turn.attachments && { attachments: turn.attachments }),
+            ...turnExtras(turn),
+          },
+        ]
     const updated = { ...chat, messages, updatedAt: Date.now() }
     voiceChat.current = updated
     // Shown before it is stored, so the words stream onto the screen as they are spoken.
@@ -243,8 +252,9 @@ export function SenseiWidget() {
               streaming={busy}
               onStop={() => chat && stopSensei(chat.id)}
               autoFocus={open}
-              liveScope={`${currentPageId ?? 'note'}:${liveScope.chat}`}
-              liveSession={`note-${currentPageId ?? 'widget'}`}
+              // The call belongs to the chat, not to the page: moving between notes must not end it.
+              liveScope={`note:${liveScope.chat}`}
+              liveSession="note-widget"
               liveHistory={historyTail(messages.map((message) => ({ role: message.role, text: message.content })))}
               liveTools={liveTools}
               liveInstructions={[noteScreenMap(noteTitle), READ_CHAT_INSTRUCTIONS].join('\n\n')}

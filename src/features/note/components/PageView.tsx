@@ -1,5 +1,5 @@
 import { ImageIcon, SmileIcon } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
@@ -144,6 +144,15 @@ export function PageView({ pageId }: { pageId: string }) {
   const updateDatabase = useNoteStore((s) => s.updateDatabase)
   const setPageTrashed = useNoteStore((s) => s.setPageTrashed)
 
+  // The title box is typed into, so it is not a controlled input. When the title changes from elsewhere (the Sensei agent, the
+  // sidebar) the box is brought along, unless it has the caret: then the store may still be catching up with the typing.
+  const titleRef = useRef<HTMLInputElement>(null)
+  const savedTitle = page ? (page.kind === 'database' ? (fullPageDb?.title ?? '') : page.title) : ''
+  useEffect(() => {
+    const box = titleRef.current
+    if (box && document.activeElement !== box && box.value !== savedTitle) box.value = savedTitle
+  }, [savedTitle, pageId])
+
   if (page === undefined) return null
   if (!page) return <p className="p-16 text-center text-muted-foreground">This page does not exist.</p>
   const view = displaySettings(page)
@@ -217,6 +226,7 @@ export function PageView({ pageId }: { pageId: string }) {
           </div>
           <input
             key={page.id}
+            ref={titleRef}
             defaultValue={title}
             readOnly={locked}
             onChange={(event) => setTitle(event.target.value)}
