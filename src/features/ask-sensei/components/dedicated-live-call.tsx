@@ -100,7 +100,7 @@ export function useDedicatedLiveCall(scope: string | null, options: DedicatedLiv
       // Embedded Live must see the same app-specific tools as the text agent. The generic
       // sandbox tools remain available everywhere; callers can add page controls (for example
       // SBrowse's computer tool) through `tools`.
-      tools: { ...createGeneralTools({ session, attachments }), startTask: createTaskTool(session), ...tools },
+      tools: { ...createGeneralTools({ session, attachments }), startTask: createTaskTool(session, { detached: true }), ...tools },
       onTranscript: (role, piece) => transcript.current?.(role, piece),
       onTool: (event) => {
         const { label, detail } = describeToolCall(event.name, event.args)

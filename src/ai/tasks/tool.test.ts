@@ -23,7 +23,7 @@ vi.mock('@/ai/worker/client', () => ({
 }))
 
 import { useAgentTasks } from './store'
-import { MAX_RUNNING_TASKS, createTaskTool, runTask } from './tool'
+import { MAX_RUNNING_TASKS, createTaskTool, runTask, stopTask } from './tool'
 
 const call = (tool: ReturnType<typeof createTaskTool>, input: { title: string; instructions: string }, id = 't1') =>
   tool.execute!(input as never, { toolCallId: id, messages: [], abortSignal: new AbortController().signal } as never)
@@ -80,5 +80,53 @@ describe('background tasks', () => {
     expect(await call(createTaskTool('chat-1'), { title: 'x', instructions: 'y' })).toContain('Not started')
     // Another chat is not affected.
     expect(await call(createTaskTool('chat-2'), { title: 'x', instructions: 'y' }, 't2')).toBe('Cats are great.')
+  })
+
+  it('keeps a detached task running when the call cancels the tool, and stops it from its own stop', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const original = stream.parts
+    stream.parts = []
+    // A run that waits until it is released or aborted.
+    const worker = await import('@/ai/worker/client')
+    const spy = vi.spyOn(worker, 'streamInWorker').mockImplementation(async (_start, opts) => {
+      await Promise.race([gate, new Promise<void>((resolve) => opts.signal.addEventListener('abort', () => resolve()))])
+      return { type: 'done' } as never
+    })
+    const callCancelled = new AbortController()
+    const tool = createTaskTool('chat-1', { detached: true })
+    const pending = tool.execute!(
+      { title: 'Long', instructions: 'go' } as never,
+      { toolCallId: 'd1', messages: [], abortSignal: callCancelled.signal } as never,
+    )
+    await new Promise((r) => setTimeout(r, 0))
+    callCancelled.abort()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(useAgentTasks.getState().tasks.d1.status).toBe('running')
+    stopTask('d1')
+    await pending
+    expect(useAgentTasks.getState().tasks.d1.status).toBe('stopped')
+    release()
+    spy.mockRestore()
+    stream.parts = original
+  })
+
+  it('stops an attached task when its caller aborts', async () => {
+    const worker = await import('@/ai/worker/client')
+    const spy = vi
+      .spyOn(worker, 'streamInWorker')
+      .mockImplementation(
+        (_start, opts) => new Promise((resolve) => opts.signal.addEventListener('abort', () => resolve({ type: 'done' } as never))),
+      )
+    const caller = new AbortController()
+    const pending = createTaskTool('chat-1').execute!(
+      { title: 'x', instructions: 'y' } as never,
+      { toolCallId: 'a1', messages: [], abortSignal: caller.signal } as never,
+    )
+    await new Promise((r) => setTimeout(r, 0))
+    caller.abort()
+    await pending
+    expect(useAgentTasks.getState().tasks.a1.status).toBe('stopped')
+    spy.mockRestore()
   })
 })

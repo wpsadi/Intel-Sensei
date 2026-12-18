@@ -251,7 +251,7 @@ export function useLiveCall(chatId: string | null, onChatOpened: (id: string) =>
           currentTodos(useAskSenseiStore.getState().messages[chat] ?? []),
         ),
         ...createSkillTools(),
-        startTask: createTaskTool(chat),
+        startTask: createTaskTool(chat, { detached: true }),
         deepAnswer: createDeepAnswerTool({
           chatId: chat,
           onProgress: (id, progress) => callRef.current?.reportToolProgress(id, progress),

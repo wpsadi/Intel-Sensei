@@ -127,11 +127,19 @@ const taskSchema = z.object({
   instructions: z.string().min(1).describe('Everything the agent needs: the goal, the details, and what to bring back'),
 })
 
+const controllers = new Map<string, AbortController>()
+
+/** Stops one running agent, as the user asks from its card. */
+export const stopTask = (id: string) => controllers.get(id)?.abort()
+
 /**
  * `startTask`: starts a background agent and returns its report. The chat shows it working. Several can run at once
  * when the caller starts them together.
+ *
+ * `detached` is for a voice call: the call cancels its tool calls whenever the user talks over it and when it ends, and
+ * an agent that was started for the user must not die with them. Its card has a stop button instead.
  */
-export const createTaskTool = (scope: string): Tool =>
+export const createTaskTool = (scope: string, { detached = false }: { detached?: boolean } = {}): Tool =>
   tool({
     description:
       'Start a background agent for a self-contained job (research, comparison, gathering, building a file) and get its written report. It has web search, scraping and the sandbox; it cannot ask the user questions or start tasks. Start independent jobs together.',
@@ -140,7 +148,16 @@ export const createTaskTool = (scope: string): Tool =>
       const running = Object.values(useAgentTasks.getState().tasks).filter((t) => t.scope === scope && t.status === 'running').length
       if (running >= MAX_RUNNING_TASKS)
         return `Not started: ${running} tasks are already running here. Wait for one to finish, or do this job yourself.`
-      const result = await runTask({ id: toolCallId, scope, title, instructions }, abortSignal ?? new AbortController().signal)
-      return capToolResult(result)
+      const own = new AbortController()
+      controllers.set(toolCallId, own)
+      if (!detached) {
+        if (abortSignal?.aborted) own.abort()
+        else abortSignal?.addEventListener('abort', () => own.abort(), { once: true })
+      }
+      try {
+        return capToolResult(await runTask({ id: toolCallId, scope, title, instructions }, own.signal))
+      } finally {
+        controllers.delete(toolCallId)
+      }
     },
   })
