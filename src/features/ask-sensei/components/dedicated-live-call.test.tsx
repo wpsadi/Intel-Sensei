@@ -38,7 +38,7 @@ describe('dedicated live call', () => {
   it('runs the deep answer in the background and thinks hard for tasks', async () => {
     const { result, unmount } = renderHook(() => useDedicatedLiveCall('scope'))
     await act(() => result.current.start())
-    expect(mock.options!.nonBlocking).toEqual(['deepAnswer'])
+    expect(mock.options!.nonBlocking).toEqual(['deepAnswer', 'startTask'])
     expect(mock.options!.thinkingLevel).toBe('high')
     unmount()
   })

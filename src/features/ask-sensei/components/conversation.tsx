@@ -20,6 +20,8 @@ import type { ChatAttachment, ChatMessage } from '@/features/note/db/types'
 import { WorkedFor } from '@/features/s-3d/agent/worked-for'
 import { cn } from '@/lib/utils'
 
+import { AgentTasks } from './agent-tasks'
+
 /** Element id of the marker at the end of the list. The page scrolls to it from the down arrow. */
 export const CONVERSATION_END_ID = 'conversation-end'
 
@@ -105,7 +107,10 @@ export function Conversation({
   streamingId,
   onRetry,
   onAtBottomChange,
+  tasksScope,
 }: {
+  /** The chat whose background agents are listed under the messages. */
+  tasksScope?: string
   messages: ChatMessage[]
   streamingId: string | null
   onRetry: () => void
@@ -257,6 +262,7 @@ export function Conversation({
             </Message>
           )
         })}
+        {tasksScope && <AgentTasks scope={tasksScope} />}
         <div ref={endRef} id={CONVERSATION_END_ID} />
       </div>
     </ScrollArea>

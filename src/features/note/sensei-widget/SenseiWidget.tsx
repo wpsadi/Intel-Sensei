@@ -22,6 +22,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { UserBubble } from '@/components/user-bubble'
 import { SNOTE_AGENT_CONTEXT_LIMIT } from '@/constants/ai'
+import { AgentTasks } from '@/features/ask-sensei/components/agent-tasks'
 import { ChatReasoning } from '@/features/ask-sensei/components/chat-reasoning'
 import { ChatSearches } from '@/features/ask-sensei/components/chat-searches'
 import { LiveAurora } from '@/features/ask-sensei/components/live-aurora'
@@ -33,7 +34,16 @@ import { widgetChatsRepo } from '../db/repo'
 import type { ChatAttachment, WidgetChat } from '../db/types'
 import { pageTitle } from '../editor/nodes/page-utils'
 import { useNoteStore } from '../note.store'
-import { compactSenseiChat, createNoteLiveTools, noteScreenMap, sendSensei, setNoteContext, stopSensei, useSenseiRuns } from './agent'
+import {
+  NOTE_TASK_SCOPE,
+  compactSenseiChat,
+  createNoteLiveTools,
+  noteScreenMap,
+  sendSensei,
+  setNoteContext,
+  stopSensei,
+  useSenseiRuns,
+} from './agent'
 import { WidgetComposer } from './WidgetComposer'
 
 const SUGGESTIONS = ['Summarize this note', 'How many blocks are on this page?', 'Add a to-do list of next steps']
@@ -239,6 +249,7 @@ export function SenseiWidget() {
                   </div>
                 ),
               )}
+              <AgentTasks scope={NOTE_TASK_SCOPE} />
               <div ref={endRef} />
             </div>
           </ScrollArea>

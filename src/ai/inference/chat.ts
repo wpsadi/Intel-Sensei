@@ -20,6 +20,7 @@ import { SANDBOX_INSTRUCTIONS, createSandboxTools } from '@/ai/sandbox/tools'
 import { applySkillCommand } from '@/ai/skills/invoke'
 import { SKILLS_INSTRUCTIONS, createSkillTools, skillsPrompt } from '@/ai/skills/tools'
 import { createStepTimer } from '@/ai/step-timing'
+import { TASK_INSTRUCTIONS, createTaskTool } from '@/ai/tasks/tool'
 import { ASK_INSTRUCTIONS, createAskTools } from '@/ai/tools/ask'
 import { EXPORT_INSTRUCTIONS, createExportFileTool, documentName } from '@/ai/tools/export-file'
 import { PLAN_INSTRUCTIONS, createPlanTools } from '@/ai/tools/plan'
@@ -64,7 +65,9 @@ For a random or sample video, you can show [Big Buck Bunny — sample video](htt
 For random or sample audio, you can show [SoundHelix — sample music](https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3).
 These are externally hosted samples, not media you generated. For specific media, use a URL provided by the user or found with your web tools; do not invent URLs or claim to have viewed or verified media unless you actually have. Do not say this chat cannot display images or play video or audio. Playback starts when the user presses play.
 
-${OPERATING_RULES}`
+${OPERATING_RULES}
+
+${TASK_INSTRUCTIONS}`
 
 /**
  * Streams a conversation through the AI SDK with the provider picked for chat in Settings. `onText`
@@ -135,6 +138,8 @@ export async function chatWithSensei(
       () => messages.flatMap((turn) => turn.attachments ?? []),
     ),
     ...createSkillTools(),
+    // Background agents; the chat shows them working. Only on a saved chat, which gives them somewhere to show.
+    ...(scope?.chatId && { startTask: createTaskTool(scope.chatId) }),
   }
   const profile = scope?.profile
   const tools: Record<string, Tool> = profile

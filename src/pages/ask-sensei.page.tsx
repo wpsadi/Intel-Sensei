@@ -152,6 +152,7 @@ function AskSenseiPage() {
               <Conversation
                 messages={activeMessages}
                 streamingId={streamingId}
+                tasksScope={activeChat?.id}
                 onRetry={() => activeChat && void retryReply(activeChat.id)}
                 onAtBottomChange={setAtBottom}
               />

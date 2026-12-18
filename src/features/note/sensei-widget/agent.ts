@@ -11,6 +11,7 @@ import { SANDBOX_INSTRUCTIONS, createSandboxTools } from '@/ai/sandbox/tools'
 import { type PendingMessage, demoteSteering, removePending, submitWhileBusy, takeNextPending, useSendQueue } from '@/ai/send-queue'
 import { applySkillCommand } from '@/ai/skills/invoke'
 import { SKILLS_INSTRUCTIONS, createSkillTools, skillsPrompt } from '@/ai/skills/tools'
+import { TASK_INSTRUCTIONS, createTaskTool } from '@/ai/tasks/tool'
 import { createScrapeTool } from '@/ai/tools/scrape'
 import { createSearchTool, upsertSearch } from '@/ai/tools/search'
 import { currentTimePrompt } from '@/ai/utils/current-time'
@@ -60,6 +61,9 @@ interface ModelContextTesting {
   listTools(): unknown
   executeTool(name: string, args: string): unknown
 }
+
+/** Where the S-Note widget's background agents are listed, for text and voice alike. */
+export const NOTE_TASK_SCOPE = 'note-widget'
 
 const asText = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value ?? ''))
 const parseSchema = (value: unknown): object => (typeof value === 'string' ? JSON.parse(value || '{}') : ((value as object) ?? {}))
@@ -122,6 +126,7 @@ const instructions = (noteTitle: string | undefined, memory = '', skills = '', m
     FIRECRAWL_INSTRUCTIONS,
     MEMORY_INSTRUCTIONS,
     SKILLS_INSTRUCTIONS,
+    TASK_INSTRUCTIONS,
     skills,
     'Your memory belongs to the note page that is open: what you save is about this page only and is not shared with other pages or apps.',
     memory,
@@ -356,6 +361,7 @@ async function runSensei({
     scrape: createScrapeTool(),
     paste_file: createPasteFileTool(),
     ...createSkillTools(),
+    startTask: createTaskTool(NOTE_TASK_SCOPE),
   }
   for (const [name, localTool] of Object.entries(localTools)) {
     calls[name] = (args) =>

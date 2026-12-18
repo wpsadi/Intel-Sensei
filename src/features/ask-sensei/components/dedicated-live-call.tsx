@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { LiveCall } from '@/ai/inference/call'
+import { TASK_INSTRUCTIONS, createTaskTool } from '@/ai/tasks/tool'
 import { createGeneralTools } from '@/ai/tools/general'
 import type { AgentProgress } from '@/ai/tools/progress'
 import { withAttachmentNote } from '@/ai/utils/file-mentions'
@@ -99,7 +100,7 @@ export function useDedicatedLiveCall(scope: string | null, options: DedicatedLiv
       // Embedded Live must see the same app-specific tools as the text agent. The generic
       // sandbox tools remain available everywhere; callers can add page controls (for example
       // SBrowse's computer tool) through `tools`.
-      tools: { ...createGeneralTools({ session, attachments }), ...tools },
+      tools: { ...createGeneralTools({ session, attachments }), startTask: createTaskTool(session), ...tools },
       onTranscript: (role, piece) => transcript.current?.(role, piece),
       onTool: (event) => {
         const { label, detail } = describeToolCall(event.name, event.args)
@@ -112,11 +113,12 @@ export function useDedicatedLiveCall(scope: string | null, options: DedicatedLiv
         })
       },
       // The deep answer runs in the background, so the voice keeps talking and hears its progress.
-      nonBlocking: ['deepAnswer'],
+      nonBlocking: ['deepAnswer', 'startTask'],
       // Tasks need exact tool use, so these calls think harder than a chat call before they act.
       thinkingLevel: 'high',
       instructions: [
         'You are the dedicated voice assistant inside an embedded Sensei widget. Keep responses concise and conversational. Stay focused on the document or drawing currently open in this widget. Do not claim an edit happened unless a tool confirms it.',
+        TASK_INSTRUCTIONS,
         instructions,
       ]
         .filter(Boolean)

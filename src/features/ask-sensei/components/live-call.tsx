@@ -15,6 +15,7 @@ import {
 } from '@/ai/memory'
 import { holdSandbox, warmSandbox } from '@/ai/sandbox/client'
 import { SKILLS_INSTRUCTIONS, createSkillTools, skillsPrompt } from '@/ai/skills/tools'
+import { TASK_INSTRUCTIONS, createTaskTool } from '@/ai/tasks/tool'
 import { DEEP_ANSWER_INSTRUCTIONS, createDeepAnswerTool } from '@/ai/tools/deep-answer'
 import { GENERAL_INSTRUCTIONS, createGeneralTools } from '@/ai/tools/general'
 import { PLAN_INSTRUCTIONS, createPlanTools } from '@/ai/tools/plan'
@@ -109,7 +110,11 @@ export function useLiveCall(chatId: string | null, onChatOpened: (id: string) =>
     const text = contentOf(turn)
     const thoughts = turn.thoughts.trim() || undefined
     const extras =
-      turn.role === 'assistant' ? { parts: turn.parts, todos: turn.todos } : turn.attachments?.length ? { attachments: turn.attachments } : undefined
+      turn.role === 'assistant'
+        ? { parts: turn.parts, todos: turn.todos }
+        : turn.attachments?.length
+          ? { attachments: turn.attachments }
+          : undefined
     if (text || thoughts || turn.parts.length || turn.attachments?.length)
       void useAskSenseiStore.getState().saveCallMessage(chat, turn.id, turn.role, text, thoughts, extras)
   }
@@ -246,6 +251,7 @@ export function useLiveCall(chatId: string | null, onChatOpened: (id: string) =>
           currentTodos(useAskSenseiStore.getState().messages[chat] ?? []),
         ),
         ...createSkillTools(),
+        startTask: createTaskTool(chat),
         deepAnswer: createDeepAnswerTool({
           chatId: chat,
           onProgress: (id, progress) => callRef.current?.reportToolProgress(id, progress),
@@ -275,7 +281,7 @@ export function useLiveCall(chatId: string | null, onChatOpened: (id: string) =>
         }),
       },
       // The deep answer runs in the background, so the voice keeps talking meanwhile.
-      nonBlocking: ['deepAnswer'],
+      nonBlocking: ['deepAnswer', 'startTask'],
       instructions: [
         `You handle the spoken conversation during this live call. Delegate research and substantive tasks to deepAnswer, which runs the normal chat agent and feeds you progress and findings while it works. For direct requests to operate the user's active SBrowse iframe, use the browser tools and explain what you are doing. Never claim work happened unless a tool result or progress update confirms it.`,
         GENERAL_INSTRUCTIONS,
@@ -287,6 +293,7 @@ export function useLiveCall(chatId: string | null, onChatOpened: (id: string) =>
         PLAN_INSTRUCTIONS,
         TODO_INSTRUCTIONS,
         DEEP_ANSWER_INSTRUCTIONS,
+        TASK_INSTRUCTIONS,
         READ_CHAT_INSTRUCTIONS,
       ]
         .filter(Boolean)
