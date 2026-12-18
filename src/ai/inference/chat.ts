@@ -1,4 +1,4 @@
-import { type LanguageModelUsage, type Tool, ToolLoopAgent, parsePartialJson, stepCountIs } from 'ai'
+import { type LanguageModelUsage, type ModelMessage, type Tool, ToolLoopAgent, parsePartialJson } from 'ai'
 
 import { MAX_AGENT_STEPS, stepNotice } from '@/ai/agent-limits'
 import type { ChatProfile } from '@/ai/inference/chat-profile'
@@ -34,7 +34,7 @@ import { withFileMentions } from '@/ai/utils/file-mentions'
 import { type ChatTurn, toModelMessage } from '@/ai/utils/messages'
 import { thinkingOnly } from '@/ai/utils/thinking'
 import { describeToolCall, hasOwnUi, resultFailed } from '@/ai/utils/tool-steps'
-import { createContextManager } from '@/ai/worker/context'
+import { LENGTH_RECOVERY, MAX_LENGTH_RECOVERIES, createContextManager } from '@/ai/worker/context'
 import { CHAT_AGENT_CONTEXT_LIMIT } from '@/constants/ai'
 import type {
   ChatAnswers,
@@ -172,18 +172,22 @@ export async function chatWithSensei(
   let memoryCache: string | undefined
   let skillsCache: string | undefined
   // Keeps a long reply inside the context window and carries steering messages on through the steps after they arrive.
-  const context = createContextManager({
-    model: AI_MODELS.chatModel,
-    limit: CHAT_AGENT_CONTEXT_LIMIT,
-    signal: abortSignal,
-    onSpend: (usage) => void recordSdkUsage({ provider, model }, usage),
-  })
+  const newContext = () =>
+    createContextManager({
+      model: AI_MODELS.chatModel,
+      limit: CHAT_AGENT_CONTEXT_LIMIT,
+      signal: abortSignal,
+      onSpend: (usage) => void recordSdkUsage({ provider, model }, usage),
+    })
+  let context = newContext()
+  // Steps already taken by earlier streams of this reply (a cut-off reply is continued in a new stream).
+  let stepsBefore = 0
   const agent = new ToolLoopAgent({
     model: AI_MODELS.chatModel,
     instructions: SENSEI_SYSTEM_PROMPT,
     tools: selector.enabled ? { ...tools, request_tools: selector.requestTool } : tools,
     // No request runs for more than this many steps; the agent is warned at 75% and answers on the last one.
-    stopWhen: stepCountIs(MAX_AGENT_STEPS),
+    stopWhen: ({ steps }) => stepsBefore + steps.length >= MAX_AGENT_STEPS,
     onStepFinish: () => timer.finished(stepsDone++),
     // A fact saved or a scratchpad note written in one step is seen by the next.
     prepareStep: async ({ messages: stepMessages, steps, stepNumber }) => {
@@ -207,7 +211,7 @@ export async function chatWithSensei(
       ])
       memoryCache = memory
       skillsCache = skills
-      const notice = stepNotice({ used: 0, max: MAX_AGENT_STEPS }, stepNumber)
+      const notice = stepNotice({ used: 0, max: MAX_AGENT_STEPS }, stepsBefore + stepNumber)
       prepared()
       return {
         ...(activeTools && { activeTools: activeTools as never }),
@@ -251,15 +255,12 @@ export async function chatWithSensei(
   // A reply that is being written keeps its Python environment alive; it stops a minute after the last use.
   const releaseSandbox = holdSandbox(scope?.chatId)
   try {
-    const result = await agent.stream({
-      // Only the newest question carries its YouTube link, since Gemini takes one video link per request.
-      messages: await Promise.all(
-        messages.map(async (turn, index) =>
-          toModelMessage(provider === 'google' ? key : undefined, await forModel(turn), index === messages.length - 1, true),
-        ),
+    // Only the newest question carries its YouTube link, since Gemini takes one video link per request.
+    const modelMessages: ModelMessage[] = await Promise.all(
+      messages.map(async (turn, index) =>
+        toModelMessage(provider === 'google' ? key : undefined, await forModel(turn), index === messages.length - 1, true),
       ),
-      abortSignal,
-    })
+    )
     // Provider errors arrive as error parts in the stream, so keep the real error to throw afterwards.
     let streamError: unknown
     let reply = ''
@@ -286,50 +287,75 @@ export async function chatWithSensei(
         done,
       })
     }
-    for await (const part of result.fullStream) {
-      if (part.type === 'tool-input-start' && part.toolName === 'create_document') {
-        documents.set(part.id, { input: '', shownAt: 0 })
-      } else if (part.type === 'tool-input-delta' && documents.has(part.id)) {
-        const document = documents.get(part.id)!
-        document.input += part.delta
-        // Reading the JSON again for every few characters would cost more than the text it shows.
-        if (Date.now() - document.shownAt > 120) {
-          document.shownAt = Date.now()
-          await showDraft(part.id, document.input)
+    let input = modelMessages
+    const allSteps: { usage: LanguageModelUsage }[] = []
+    for (let attempt = 0; ; attempt++) {
+      const result = await agent.stream({ messages: input, abortSignal })
+      for await (const part of result.fullStream) {
+        if (part.type === 'tool-input-start' && part.toolName === 'create_document') {
+          documents.set(part.id, { input: '', shownAt: 0 })
+        } else if (part.type === 'tool-input-delta' && documents.has(part.id)) {
+          const document = documents.get(part.id)!
+          document.input += part.delta
+          // Reading the JSON again for every few characters would cost more than the text it shows.
+          if (Date.now() - document.shownAt > 120) {
+            document.shownAt = Date.now()
+            await showDraft(part.id, document.input)
+          }
+        } else if (part.type === 'tool-input-end' && documents.has(part.id)) {
+          await showDraft(part.id, documents.get(part.id)!.input)
+        } else if (part.type === 'text-delta') {
+          reply += part.text
+          onText(reply)
+        } else if (part.type === 'reasoning-delta') {
+          thoughts += part.text
+          onReasoning?.(thinkingOnly(thoughts))
+        } else if (part.type === 'tool-call') {
+          if (!hasOwnUi(part.toolName) && part.toolName !== 'reportProgress')
+            setStep(
+              part.toolCallId,
+              {},
+              { name: part.toolName, ...describeToolCall(part.toolName, (part.input ?? {}) as Record<string, unknown>) },
+            )
+        } else if (part.type === 'tool-result') {
+          // The answers the user gave are the result of the questions step, so they read inside the thinking.
+          const answered =
+            part.toolName === 'askUser' && typeof part.output === 'string' ? part.output.replace(/^The user answered:\n/, '') : undefined
+          setStep(part.toolCallId, {
+            status: resultFailed(part.toolName, part.output) ? 'failed' : 'done',
+            ...(answered && { detail: answered }),
+          })
+        } else if (part.type === 'tool-error') {
+          const draft = documents.get(part.toolCallId)
+          if (draft) scope?.onArtifactDraft?.({ id: part.toolCallId, name: '', content: '', format: 'markdown', done: true })
+          setStep(part.toolCallId, { status: 'failed', detail: part.error instanceof Error ? part.error.message : String(part.error) })
+        } else if (part.type === 'error' && !abortSignal?.aborted) {
+          streamError = part.error
         }
-      } else if (part.type === 'tool-input-end' && documents.has(part.id)) {
-        await showDraft(part.id, documents.get(part.id)!.input)
-      } else if (part.type === 'text-delta') {
-        reply += part.text
-        onText(reply)
-      } else if (part.type === 'reasoning-delta') {
-        thoughts += part.text
-        onReasoning?.(thinkingOnly(thoughts))
-      } else if (part.type === 'tool-call') {
-        if (!hasOwnUi(part.toolName) && part.toolName !== 'reportProgress')
-          setStep(
-            part.toolCallId,
-            {},
-            { name: part.toolName, ...describeToolCall(part.toolName, (part.input ?? {}) as Record<string, unknown>) },
-          )
-      } else if (part.type === 'tool-result') {
-        // The answers the user gave are the result of the questions step, so they read inside the thinking.
-        const answered =
-          part.toolName === 'askUser' && typeof part.output === 'string' ? part.output.replace(/^The user answered:\n/, '') : undefined
-        setStep(part.toolCallId, {
-          status: resultFailed(part.toolName, part.output) ? 'failed' : 'done',
-          ...(answered && { detail: answered }),
-        })
-      } else if (part.type === 'tool-error') {
-        const draft = documents.get(part.toolCallId)
-        if (draft) scope?.onArtifactDraft?.({ id: part.toolCallId, name: '', content: '', format: 'markdown', done: true })
-        setStep(part.toolCallId, { status: 'failed', detail: part.error instanceof Error ? part.error.message : String(part.error) })
-      } else if (part.type === 'error' && !abortSignal?.aborted) {
-        streamError = part.error
       }
+      if (streamError) throw streamError
+      const streamSteps = await Promise.resolve(result.steps).catch(() => [])
+      allSteps.push(...streamSteps)
+      // A reply cut off at the output limit is continued in a new stream, not left unfinished.
+      if (
+        !abortSignal?.aborted &&
+        attempt < MAX_LENGTH_RECOVERIES &&
+        stepsBefore + streamSteps.length < MAX_AGENT_STEPS &&
+        (await Promise.resolve(result.finishReason).catch(() => undefined)) === 'length'
+      ) {
+        const response = (await result.response).messages
+        const tail = 1 + ((streamSteps.at(-1)?.toolResults?.length ?? 0) > 0 ? 1 : 0)
+        input = [
+          ...(context.latest ? [...context.latest, ...response.slice(-tail)] : [...input, ...response]),
+          { role: 'user', content: LENGTH_RECOVERY },
+        ]
+        stepsBefore += streamSteps.length
+        context = newContext()
+        continue
+      }
+      break
     }
-    if (streamError) throw streamError
-    const steps = await Promise.resolve(result.steps).catch(() => [])
+    const steps = allSteps
     // Every step is a billed call, even when the caller does not ask for the totals.
     for (const step of steps) void recordSdkUsage({ provider, model }, step.usage)
     if (scope?.onUsage) {

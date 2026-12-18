@@ -1,22 +1,12 @@
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createGoogle } from '@ai-sdk/google'
 import { createOpenAI } from '@ai-sdk/openai'
-import {
-  type JSONSchema7,
-  type LanguageModel,
-  type ModelMessage,
-  type Tool,
-  ToolLoopAgent,
-  type ToolSet,
-  jsonSchema,
-  stepCountIs,
-  tool,
-} from 'ai'
+import { type JSONSchema7, type LanguageModel, type ModelMessage, type Tool, ToolLoopAgent, type ToolSet, jsonSchema, tool } from 'ai'
 
 import { MAX_AGENT_STEPS, stepNotice } from '../agent-limits'
 import { createStepTimer } from '../step-timing'
 import { catalogOf, createToolSelector, lastUserText } from '../tools/selector'
-import { createContextManager } from './context'
+import { LENGTH_RECOVERY, MAX_LENGTH_RECOVERIES, createContextManager } from './context'
 import type { FromWorker, StreamPart, ToWorker } from './protocol'
 import { capToolResult } from './tool-result'
 
@@ -164,13 +154,17 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
         ) as ModelMessage[])
   const prepareProviderHistory = (messages: ModelMessage[]) =>
     msg.provider === 'openai' ? withoutOpenAIItemReferences(messages) : messages
-  const context = createContextManager({
-    model,
-    limit,
-    signal: controller.signal,
-    onSpend: (usage) => part({ type: 'spend', ...spendOf(usage), compaction: true }),
-    onCompacted: (beforeTokens, afterTokens) => part({ type: 'compacted', beforeTokens, afterTokens }),
-  })
+  const newContext = () =>
+    createContextManager({
+      model,
+      limit,
+      signal: controller.signal,
+      onSpend: (usage) => part({ type: 'spend', ...spendOf(usage), compaction: true }),
+      onCompacted: (beforeTokens, afterTokens) => part({ type: 'compacted', beforeTokens, afterTokens }),
+    })
+  // One manager per stream: a reply cut off at the output limit is continued in a new stream, whose history already has the changes.
+  let context = newContext()
+  let stepsBefore = 0
   const prepareMessages = async (args: Parameters<typeof context.prepare>[0]) => {
     // Steering messages join the history before the model's next step, and stay in it for the steps after.
     const arrived = steers.get(msg.runId)?.splice(0) ?? []
@@ -204,7 +198,7 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
         const activeTools = await selector?.activeTools(pending || lastUserText(args.messages), !!pending)
         const base = await prepareMessages(args)
         // From 75% of the steps the agent is asked to wrap up; on the last one it may not call tools and must answer.
-        const notice = stepNotice(budget, args.stepNumber)
+        const notice = stepNotice(budget, stepsBefore + args.stepNumber)
         const noticed = notice && {
           toolChoice: notice.final ? ('none' as const) : undefined,
           instructions: withInstructions(`${msg.instructions}\n\n${notice.note}`),
@@ -214,46 +208,57 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
       },
       instructions: withInstructions(msg.instructions),
       tools,
-      stopWhen: stepCountIs(Math.min(msg.maxSteps ?? MAX_AGENT_STEPS, MAX_AGENT_STEPS)),
+      stopWhen: ({ steps }) => stepsBefore + steps.length >= Math.min(msg.maxSteps ?? MAX_AGENT_STEPS, MAX_AGENT_STEPS),
       providerOptions: msg.providerOptions as never,
     })
-    const result = await agent.stream({ messages: msg.messages, abortSignal: controller.signal })
-    for await (const p of result.fullStream) {
-      if (p.type === 'text-delta' || p.type === 'reasoning-delta') part({ type: p.type, text: p.text })
-      else if (p.type === 'reasoning-start') part({ type: 'reasoning-start' })
-      else if (p.type === 'tool-call') part({ type: 'tool-call', toolCallId: p.toolCallId, toolName: p.toolName, input: p.input })
-      // Images stay in the worker; the main thread only needs to know the call finished.
-      else if (p.type === 'tool-result')
-        part({
-          type: 'tool-result',
-          toolCallId: p.toolCallId,
-          toolName: p.toolName,
-          output: msg.tools[p.toolName]?.imageOutput ? null : p.output,
-        })
-      else if (p.type === 'tool-error') part({ type: 'tool-error', toolCallId: p.toolCallId, toolName: p.toolName, error: String(p.error) })
-      else if (p.type === 'finish-step') {
-        const u = (p as { usage?: Parameters<typeof spendOf>[0] }).usage
-        if (u) {
-          part({ type: 'spend', ...spendOf(u) })
-          lastContext = (u.inputTokens ?? 0) + (u.outputTokens ?? 0)
-          part({ type: 'usage', contextTokens: lastContext, inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 })
-        }
-      } else if (p.type === 'error' && !controller.signal.aborted) part({ type: 'error', error: errorText(p.error) })
-    }
-    const messages = controller.signal.aborted ? [] : (await result.response).messages
-    const latest = context.latest
-    if (latest && !controller.signal.aborted) {
+    let input = msg.messages
+    for (let attempt = 0; ; attempt++) {
+      const result = await agent.stream({ messages: input, abortSignal: controller.signal })
+      for await (const p of result.fullStream) {
+        if (p.type === 'text-delta' || p.type === 'reasoning-delta') part({ type: p.type, text: p.text })
+        else if (p.type === 'reasoning-start') part({ type: 'reasoning-start' })
+        else if (p.type === 'tool-call') part({ type: 'tool-call', toolCallId: p.toolCallId, toolName: p.toolName, input: p.input })
+        // Images stay in the worker; the main thread only needs to know the call finished.
+        else if (p.type === 'tool-result')
+          part({
+            type: 'tool-result',
+            toolCallId: p.toolCallId,
+            toolName: p.toolName,
+            output: msg.tools[p.toolName]?.imageOutput ? null : p.output,
+          })
+        else if (p.type === 'tool-error')
+          part({ type: 'tool-error', toolCallId: p.toolCallId, toolName: p.toolName, error: String(p.error) })
+        else if (p.type === 'finish-step') {
+          const u = (p as { usage?: Parameters<typeof spendOf>[0] }).usage
+          if (u) {
+            part({ type: 'spend', ...spendOf(u) })
+            lastContext = (u.inputTokens ?? 0) + (u.outputTokens ?? 0)
+            part({ type: 'usage', contextTokens: lastContext, inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 })
+          }
+        } else if (p.type === 'error' && !controller.signal.aborted) part({ type: 'error', error: errorText(p.error) })
+      }
+      if (controller.signal.aborted) {
+        post({ type: 'done', runId: msg.runId, messages: [], aborted: true })
+        break
+      }
+      const response = (await result.response).messages
       // The last step's own messages are not in `latest` yet: its reply, plus tool results if it called tools.
       const steps = await result.steps
       const tail = 1 + ((steps.at(-1)?.toolResults?.length ?? 0) > 0 ? 1 : 0)
-      post({
-        type: 'done',
-        runId: msg.runId,
-        messages: [...latest, ...messages.slice(-tail)],
-        replaced: true,
-        aborted: false,
-      })
-    } else post({ type: 'done', runId: msg.runId, messages, aborted: controller.signal.aborted })
+      const latest = context.latest
+      const history = latest ? [...latest, ...response.slice(-tail)] : [...input, ...response]
+      // A reply cut off at the output limit is continued, not left unfinished: the model is asked to resume where it stopped.
+      if ((await result.finishReason) === 'length' && attempt < MAX_LENGTH_RECOVERIES && stepsBefore + steps.length < budget.max) {
+        stepsBefore += steps.length
+        input = [...history, { role: 'user' as const, content: LENGTH_RECOVERY }]
+        context = newContext()
+        continue
+      }
+      // `replaced` when the history is not just this pass's replies: it was compacted, steered, or continued after a cut-off.
+      if (latest || attempt > 0) post({ type: 'done', runId: msg.runId, messages: history, replaced: true, aborted: false })
+      else post({ type: 'done', runId: msg.runId, messages: response, aborted: false })
+      break
+    }
   } catch (error) {
     post({
       type: 'done',

@@ -220,3 +220,10 @@ export function createContextManager(options: {
     },
   }
 }
+
+/** Said to the model when its reply was cut off by the output limit, so it carries on instead of stopping mid-sentence. */
+export const LENGTH_RECOVERY =
+  'Your last reply hit the output length limit and was cut off. Resume directly where it stopped, with no apology and no recap, and break the remaining work into smaller pieces.'
+
+/** How many times one reply may be continued after a cut-off. */
+export const MAX_LENGTH_RECOVERIES = 3
