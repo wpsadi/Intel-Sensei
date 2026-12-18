@@ -34,6 +34,8 @@ import { withFileMentions } from '@/ai/utils/file-mentions'
 import { type ChatTurn, toModelMessage } from '@/ai/utils/messages'
 import { thinkingOnly } from '@/ai/utils/thinking'
 import { describeToolCall, hasOwnUi, resultFailed } from '@/ai/utils/tool-steps'
+import { createContextManager } from '@/ai/worker/context'
+import { CHAT_AGENT_CONTEXT_LIMIT } from '@/constants/ai'
 import type {
   ChatAnswers,
   ChatAttachment,
@@ -169,6 +171,13 @@ export async function chatWithSensei(
   // read unless the step before it ran one of those tools.
   let memoryCache: string | undefined
   let skillsCache: string | undefined
+  // Keeps a long reply inside the context window and carries steering messages on through the steps after they arrive.
+  const context = createContextManager({
+    model: AI_MODELS.chatModel,
+    limit: CHAT_AGENT_CONTEXT_LIMIT,
+    signal: abortSignal,
+    onSpend: (usage) => void recordSdkUsage({ provider, model }, usage),
+  })
   const agent = new ToolLoopAgent({
     model: AI_MODELS.chatModel,
     instructions: SENSEI_SYSTEM_PROMPT,
@@ -205,14 +214,12 @@ export async function chatWithSensei(
         // On the last step the agent may not call tools, so it ends with an answer.
         ...(notice?.final && { toolChoice: 'none' as const }),
         // Steering messages join the history here and stay in it for the steps after.
-        ...(steered.length && {
-          messages: [
-            ...stepMessages,
-            ...(await Promise.all(
-              steered.map(async (turn) => toModelMessage(provider === 'google' ? key : undefined, await forModel(turn), false, true)),
-            )),
-          ],
-        }),
+        messages: await context.prepare(
+          { messages: stepMessages, steps },
+          await Promise.all(
+            steered.map(async (turn) => toModelMessage(provider === 'google' ? key : undefined, await forModel(turn), false, true)),
+          ),
+        ),
         // What stays the same comes first and what changes comes last, so the provider's cache covers as much as it can.
         instructions: (profile
           ? [SENSEI_SYSTEM_PROMPT, SANDBOX_INSTRUCTIONS, FIRECRAWL_INSTRUCTIONS, SKILLS_INSTRUCTIONS, skills, profile.instructions, now]

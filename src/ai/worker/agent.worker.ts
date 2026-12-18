@@ -8,7 +8,6 @@ import {
   type Tool,
   ToolLoopAgent,
   type ToolSet,
-  generateText,
   jsonSchema,
   stepCountIs,
   tool,
@@ -17,6 +16,7 @@ import {
 import { MAX_AGENT_STEPS, stepNotice } from '../agent-limits'
 import { createStepTimer } from '../step-timing'
 import { catalogOf, createToolSelector, lastUserText } from '../tools/selector'
+import { createContextManager } from './context'
 import type { FromWorker, StreamPart, ToWorker } from './protocol'
 import { capToolResult } from './tool-result'
 
@@ -38,23 +38,6 @@ function modelFor(msg: { provider: 'openai' | 'google' | 'anthropic'; key: strin
       msg.model,
     )
   return createGoogle({ apiKey: msg.key, baseURL: msg.baseURL })(msg.model)
-}
-
-/** Rough tokens of a message list: text at ~4 characters a token, each image or file at a flat cost. */
-function estimateTokens(messages: ModelMessage[]) {
-  let chars = 0,
-    files = 0
-  const walk = (v: unknown) => {
-    if (typeof v === 'string') chars += v.length
-    else if (Array.isArray(v)) v.forEach(walk)
-    else if (v && typeof v === 'object') {
-      const o = v as Record<string, unknown>
-      if (o.type === 'file' || o.type === 'image' || o.type === 'image-data' || o.type === 'file-data') return void files++
-      Object.values(o).forEach(walk)
-    }
-  }
-  walk(messages)
-  return Math.ceil(chars / 4) + files * 1500
 }
 
 /**
@@ -96,21 +79,6 @@ function withoutOpenAIItemReferences(messages: ModelMessage[]): ModelMessage[] {
   return messages.map((message) => (Array.isArray(message.content) ? { ...message, content: clean(message.content) as never } : message))
 }
 
-/** A message as plain text for the summarizer: files left out, long tool output cut. */
-function asTranscript(m: ModelMessage) {
-  const parts =
-    typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : (m.content as { type: string; [k: string]: unknown }[])
-  const lines = parts.map((p) => {
-    if (p.type === 'text' || p.type === 'reasoning') return String(p.text ?? '')
-    if (p.type === 'tool-call') return `[called ${p.toolName} ${JSON.stringify(p.input).slice(0, 600)}]`
-    if (p.type === 'tool-result') return `[${p.toolName} returned ${JSON.stringify(p.output).slice(0, 800)}]`
-    return `[${p.type}]`
-  })
-  return `${m.role.toUpperCase()}: ${lines.join('\n')}`
-}
-
-const KEEP_TAIL = 6
-
 /**
  * Compaction: replaces everything but the last few messages with one summary written by the same model, so a long
  * run keeps going inside the context window. The kept tail never starts on a tool result, which needs its call.
@@ -131,30 +99,6 @@ function spendOf(usage: {
     cachedTokens: usage.inputTokenDetails?.cacheReadTokens || undefined,
     cacheWriteTokens: usage.inputTokenDetails?.cacheWriteTokens || undefined,
   }
-}
-
-async function compact(model: LanguageModel, messages: ModelMessage[], signal: AbortSignal, onSpend: (usage: Spend) => void) {
-  let cut = Math.max(1, messages.length - KEEP_TAIL)
-  while (cut < messages.length && messages[cut].role === 'tool') cut++
-  if (cut >= messages.length - 1) cut = Math.max(1, messages.length - 2)
-  while (cut > 0 && messages[cut].role === 'tool') cut--
-  const older = messages.slice(0, cut)
-  if (!older.length) return messages
-  const { text, usage } = await generateText({
-    model,
-    abortSignal: signal,
-    system:
-      "You compress an AI agent's working history so it can continue its task. Keep: the user's requests and goal word for word, decisions, constraints, every id that was created or changed (scenes, objects, nodes, pages, notes) with what it is, what is done and what is still to do, open problems, and the to-do list state. Drop chit-chat and raw data. Write compact markdown.",
-    prompt: older.map(asTranscript).join('\n\n').slice(-400_000),
-  })
-  onSpend({ ...spendOf(usage), compaction: true })
-  return [
-    {
-      role: 'user' as const,
-      content: `Summary of the earlier conversation and work (older messages were compacted to fit the context window):\n\n${text}`,
-    },
-    ...messages.slice(cut),
-  ]
 }
 
 async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
@@ -206,8 +150,6 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
   if (selector?.enabled) tools.request_tools = selector.requestTool
   // Start choosing now, so it runs while the agent is set up instead of after.
   selector?.prefetch(lastUserText(msg.messages))
-  // After a compaction the history is ours, not the SDK's; `latest` tracks it so the main thread gets it back.
-  let latest: ModelMessage[] | null = null
   let lastContext = 0
   const limit = msg.contextLimit
   // Anthropic caches the prefix up to each marked block: one mark on the system prompt (reused across runs),
@@ -222,34 +164,22 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
         ) as ModelMessage[])
   const prepareProviderHistory = (messages: ModelMessage[]) =>
     msg.provider === 'openai' ? withoutOpenAIItemReferences(messages) : messages
-  const prepareMessages = async ({
-    messages: stepMessages,
-    steps,
-  }: {
-    messages: ModelMessage[]
-    steps: { usage?: { inputTokens?: number; outputTokens?: number } }[]
-  }) => {
-    // Steering messages join the history here, before the model's next step. The history is then ours, as after a
-    // compaction, so the main thread gets all of it back.
+  const context = createContextManager({
+    model,
+    limit,
+    signal: controller.signal,
+    onSpend: (usage) => part({ type: 'spend', ...spendOf(usage), compaction: true }),
+    onCompacted: (beforeTokens, afterTokens) => part({ type: 'compacted', beforeTokens, afterTokens }),
+  })
+  const prepareMessages = async (args: Parameters<typeof context.prepare>[0]) => {
+    // Steering messages join the history before the model's next step, and stay in it for the steps after.
     const arrived = steers.get(msg.runId)?.splice(0) ?? []
-    let messages = stepMessages
-    if (arrived.length) {
-      messages = [...stepMessages, ...arrived.map(({ text }) => ({ role: 'user' as const, content: text }))]
-      latest = messages
-      for (const { id } of arrived) part({ type: 'steered', id })
-    }
-    if (!limit) return { messages: withCache(prepareProviderHistory(messages)) }
-    const last = steps.at(-1)?.usage
-    const used = Math.max(last ? (last.inputTokens ?? 0) + (last.outputTokens ?? 0) : 0, estimateTokens(messages))
-    if (used < limit * 0.8) {
-      if (latest) latest = messages
-      return { messages: withCache(prepareProviderHistory(messages)) }
-    }
-    const next = await compact(model, messages, controller.signal, (u) => part({ type: 'spend', ...u }))
-    const after = estimateTokens(next)
-    part({ type: 'compacted', beforeTokens: used, afterTokens: after })
-    latest = next
-    return { messages: withCache(prepareProviderHistory(next)) }
+    for (const { id } of arrived) part({ type: 'steered', id })
+    const messages = await context.prepare(
+      args,
+      arrived.map(({ text }) => ({ role: 'user' as const, content: text })),
+    )
+    return { messages: withCache(prepareProviderHistory(messages)) }
   }
   // Each request has a step budget (this run, plus the runs before it for an agent that works in passes).
   const budget = msg.stepBudget ?? { used: 0, max: Math.min(msg.maxSteps ?? MAX_AGENT_STEPS, MAX_AGENT_STEPS) }
@@ -311,6 +241,7 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
       } else if (p.type === 'error' && !controller.signal.aborted) part({ type: 'error', error: errorText(p.error) })
     }
     const messages = controller.signal.aborted ? [] : (await result.response).messages
+    const latest = context.latest
     if (latest && !controller.signal.aborted) {
       // The last step's own messages are not in `latest` yet: its reply, plus tool results if it called tools.
       const steps = await result.steps
@@ -318,7 +249,7 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
       post({
         type: 'done',
         runId: msg.runId,
-        messages: [...(latest as ModelMessage[]), ...messages.slice(-tail)],
+        messages: [...latest, ...messages.slice(-tail)],
         replaced: true,
         aborted: false,
       })

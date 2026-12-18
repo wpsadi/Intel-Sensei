@@ -55,6 +55,8 @@ export const EMBEDDING_DIMENSIONS = 768
 export const S3D_AGENT_CONTEXT_LIMIT = 500_000
 /** Context window of the S-Note Sensei widget; older messages are compacted at 80% of it. */
 export const SNOTE_AGENT_CONTEXT_LIMIT = 250_000
+/** Ask Sensei's chat: old tool output is cleared from 60% of this and the conversation summarised from 80%. */
+export const CHAT_AGENT_CONTEXT_LIMIT = 200_000
 
 /** Every localStorage key that holds a secret or private setting, so they can be encrypted and exported together. */
 export const SECRET_STORAGE_KEYS = [
