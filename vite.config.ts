@@ -64,10 +64,8 @@ export default defineConfig({
   // use, re-bundling under a new hash and breaking the open page's dynamic import ("Failed to fetch dynamically imported module").
   optimizeDeps: {
     include: ['@tiptap/react', '@tiptap/pm/model', '@tiptap/pm/state', 'marked', 'zod'],
-    // PGlite loads its own wasm and data files next to its script, which pre-bundling would move.
-    exclude: ['@electric-sql/pglite', '@electric-sql/pglite-pgvector'],
   },
-  // The shared PGlite worker is an ES module; the default iife format fails in a production build.
+  // Workers (the Python sandbox, the agent) are ES modules; the default iife format fails in a production build.
   worker: {
     format: 'es',
   },

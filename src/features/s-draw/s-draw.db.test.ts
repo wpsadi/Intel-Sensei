@@ -1,20 +1,26 @@
-import { eq } from 'drizzle-orm'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-import { getDb, whenLegacyImported } from '@/db/client'
-import { sdrawChats, sdrawFiles } from '@/db/schema'
+import { getDb } from '@/db/client'
 import { vault } from '@/features/vault/vault'
 
 import { drawChats } from './agent/chats'
-import { readDrawWorkspace, resolveDrawFileId, writeDrawWorkspace } from './s-draw.db'
+import { readDrawWorkspace, resolveDrawFileId, sdrawChatsStore, writeDrawWorkspace } from './s-draw.db'
 import type { IDrawChat, IDrawWorkspace } from './s-draw.types'
+
+/** The stored row, as it sits in IndexedDB. */
+async function rawRow(store: string, id: string) {
+  const db = await getDb()
+  return new Promise<{ data: unknown }>((resolve, reject) => {
+    const get = db.transaction(store).objectStore(store).get(id)
+    get.onsuccess = () => resolve(get.result)
+    get.onerror = () => reject(get.error)
+  })
+}
 
 const workspace: IDrawWorkspace = { sheets: [], activeId: '', libraryItems: [] }
 const chat = (id: string, fileId: string): IDrawChat => ({ id, fileId, title: id, messages: [], updatedAt: Date.now() })
 
-describe('SDraw PGlite records', () => {
-  beforeAll(() => whenLegacyImported(), 60000)
-
+describe('SDraw records', () => {
   it('persists files and scopes conversation reads and deletion by file ID', async () => {
     await writeDrawWorkspace(workspace, 'file-a')
     await writeDrawWorkspace(workspace, 'file-b')
@@ -27,8 +33,7 @@ describe('SDraw PGlite records', () => {
     await expect(drawChats.put(chat('chat-a', 'file-b'))).rejects.toThrow('another drawing file')
     expect(await readDrawWorkspace('file-a')).toMatchObject({ id: 'file-a', ...workspace })
     expect(await resolveDrawFileId()).toBe('file-b')
-    const [row] = await (await getDb()).select().from(sdrawChats).where(eq(sdrawChats.id, 'chat-a'))
-    expect(row.fileId).toBe('file-a')
+    expect((await sdrawChatsStore.get('chat-a'))?.fileId).toBe('file-a')
   })
 
   it('enforces the file reference for conversations', async () => {
@@ -42,9 +47,8 @@ describe('SDraw PGlite records', () => {
     try {
       await writeDrawWorkspace(workspace, 'encrypted-file')
       await drawChats.put({ ...chat('encrypted-chat', 'encrypted-file'), title: 'Private drawing conversation' })
-      const db = await getDb()
-      const [file] = await db.select().from(sdrawFiles).where(eq(sdrawFiles.id, 'encrypted-file'))
-      const [conversation] = await db.select().from(sdrawChats).where(eq(sdrawChats.id, 'encrypted-chat'))
+      const file = await rawRow('sdraw_files', 'encrypted-file')
+      const conversation = await rawRow('sdraw_chats', 'encrypted-chat')
       expect(file.data).toHaveProperty('__enc')
       expect(conversation.data).toHaveProperty('__enc')
       expect(JSON.stringify(conversation.data)).not.toContain('Private drawing conversation')

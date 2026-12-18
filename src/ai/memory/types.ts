@@ -23,7 +23,7 @@ export const memoryScope = {
 export const inScope = (item: { scope?: MemoryScope }, scope: MemoryScope) => (item.scope ?? ASK_SCOPE) === scope
 
 /**
- * The buckets in the pgvector index, each with its own HNSW index. Capabilities
+ * The buckets of the vector index, searched separately. Capabilities
  * are installed skills and playbooks, kept separate from user memory so a
  * capability lookup cannot accidentally return a personal fact or conversation.
  */
@@ -68,7 +68,7 @@ export interface SessionNote {
   createdAt: number
 }
 
-/** The embedding of a fact, episode or procedure. `kind` picks the HNSW index it belongs to. */
+/** The embedding of a fact, episode or procedure. `kind` picks the bucket it belongs to. */
 export interface VectorRecord {
   /** `${kind}:${refId}` */
   key: string

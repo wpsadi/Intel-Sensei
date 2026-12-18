@@ -13,7 +13,7 @@ export interface SessionGrants {
   permissions: string[]
 }
 
-export const grantsStore = recordStore<SessionGrants>(t.sbrowseGrants, { key: 'id' })
+export const grantsStore = recordStore<SessionGrants>(t.sbrowseGrants)
 
 export async function loadGrants(): Promise<Record<string, SessionGrants>> {
   const all = await grantsStore.list()

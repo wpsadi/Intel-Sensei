@@ -36,7 +36,7 @@ const PROFILE_ID = 'default'
 const ITERATIONS = 310_000
 
 /** Never encrypted: it holds what unlocks the vault. */
-export const profileStore = recordStore<Profile>(t.profiles, { key: 'id', plain: true })
+export const profileStore = recordStore<Profile>(t.profiles, { plain: true })
 
 async function derive(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])

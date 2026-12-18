@@ -1,11 +1,8 @@
 import { episodesStore, proceduresStore, semanticStore, sessionStore } from '@/ai/memory/db'
-import type { VectorKind } from '@/ai/memory/types'
+import type { VectorRecord } from '@/ai/memory/types'
 import { vectorIndex } from '@/ai/memory/vector/vector-client'
 import { skillsStore } from '@/ai/skills/db'
 import { usageStore } from '@/ai/usage/db'
-import { getDb } from '@/db/client'
-import type { Executor } from '@/db/client'
-import { memoryVectors } from '@/db/schema'
 import type { RecordStore } from '@/db/store'
 import { terminalStore } from '@/features/ask-sensei/terminal/terminal-db'
 import {
@@ -27,59 +24,34 @@ import { resealBlobs } from './blob'
 import { resealSecrets } from './secrets'
 
 /**
- * Every collection the app keeps. `database` and `name` are what the old IndexedDB databases and stores were called:
- * backups and the one-time import of old data are written in those names.
+ * Every collection the app keeps. `database` and `name` are how backups name it: the names the app's data had in its
+ * first IndexedDB version, so a backup made at any time can be imported.
  */
 export interface Collection {
   database: string
   name: string
   /** Every record, as the app sees it. */
   list(): Promise<unknown[]>
-  put(record: never, ex?: Executor): Promise<void>
-  /** Saves a record whose body arrived already encrypted. Absent for data that is never encrypted. */
-  putSealed?(record: never, ciphertext: Uint8Array, ex?: Executor): Promise<void>
-  /** The ids already saved, to see which old records are still missing. */
-  keys(ex?: Executor): Promise<string[]>
-  /** Adds records that are not there yet, many at a time. Used to bring in the old IndexedDB data. */
-  addMany(items: { record: never; cipher?: Uint8Array }[], ex?: Executor): Promise<void>
+  /** Saves a record, replacing the one with the same key. */
+  put(record: never): Promise<void>
+  /** Rewrites every record in the vault's current mode, in one go. */
+  reseal?(): Promise<void>
 }
 
 const of = <T extends object>(database: string, name: string, store: RecordStore<T>): Collection => ({
   database,
   name,
   list: () => store.list(),
-  put: (record, ex) => store.put(record as T, ex),
-  putSealed: (record, ciphertext, ex) => store.putSealed(record as T, ciphertext, ex),
-  keys: (ex) => store.keys(undefined, ex),
-  addMany: (items, ex) =>
-    store.addMany(
-      items.map(({ record, cipher }) => ({ value: record as T, cipher })),
-      ex,
-    ),
+  put: (record) => store.put(record as T),
+  reseal: () => store.reseal(),
 })
 
-/** Embeddings are plain rows of `memory_vectors`: pgvector cannot search encrypted ones. */
+/** Embeddings are plain records: searching them needs the numbers. */
 const vectors: Collection = {
   database: 'sensei-memory',
   name: 'vectors',
-  async list() {
-    const rows = await (await getDb()).select().from(memoryVectors)
-    return rows.map((row) => ({ key: row.key, kind: row.kind, refId: row.refId, vector: row.embedding }))
-  },
-  async put(record, ex) {
-    const { kind, refId, vector } = record as { kind: VectorKind; refId: string; vector: Float32Array }
-    await vectorIndex.upsert(kind, refId, vector, ex)
-  },
-  async keys(ex) {
-    return (await (ex ?? (await getDb())).select({ key: memoryVectors.key }).from(memoryVectors)).map((row) => row.key)
-  },
-  async addMany(items, ex) {
-    const rows = items.map(({ record }) => {
-      const { kind, refId, vector } = record as { kind: VectorKind; refId: string; vector: Float32Array }
-      return { key: `${kind}:${refId}`, kind, refId, embedding: vector }
-    })
-    if (rows.length) await (ex ?? (await getDb())).insert(memoryVectors).values(rows).onConflictDoNothing({ target: memoryVectors.key })
-  },
+  list: () => vectorIndex.all(),
+  put: (record) => vectorIndex.putMany([record as VectorRecord]),
 }
 
 export const COLLECTIONS: Collection[] = [
@@ -121,8 +93,7 @@ export const collectionOf = (database: string, name: string) => COLLECTIONS.find
 export async function resealAll() {
   for (const collection of COLLECTIONS) {
     // Embeddings never change form.
-    if (collection === vectors) continue
-    for (const record of await collection.list()) await collection.put(record as never)
+    await collection.reseal?.()
   }
   await resealBlobs()
   await resealSecrets()

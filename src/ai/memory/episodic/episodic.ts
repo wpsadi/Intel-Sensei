@@ -1,7 +1,3 @@
-import { asc, eq } from 'drizzle-orm'
-
-import * as t from '@/db/schema'
-
 import { episodesStore } from '../db'
 import { keywordSearch } from '../search'
 import { ASK_SCOPE, type Episode, type MemoryScope, inScope } from '../types'
@@ -24,7 +20,7 @@ export const episodicMemory = {
 
   /** The latest turns of one chat, oldest first. */
   async ofChat(chatId: string, limit = 20) {
-    const entries = await episodesStore.list({ where: eq(t.memoryEpisodes.chatId, chatId), orderBy: [asc(t.memoryEpisodes.createdAt)] })
+    const entries = await episodesStore.list({ where: { chatId }, orderBy: { column: 'createdAt' } })
     return entries.slice(-limit)
   },
 
@@ -37,14 +33,13 @@ export const episodicMemory = {
         const entry = await episodesStore.get(id)
         return entry && inScope(entry, scope) ? entry : undefined
       },
-      fallback: async () =>
-        keywordSearch(await episodesStore.list({ where: eq(t.memoryEpisodes.scope, scope) }), (entry) => entry.content, query, limit),
+      fallback: async () => keywordSearch(await episodesStore.list({ where: { scope } }), (entry) => entry.content, query, limit),
     })
   },
 
   async removeChat(chatId: string) {
-    const ids = await episodesStore.keys(eq(t.memoryEpisodes.chatId, chatId))
-    await episodesStore.removeWhere(eq(t.memoryEpisodes.chatId, chatId))
+    const ids = await episodesStore.keys({ chatId })
+    await episodesStore.removeWhere({ chatId })
     for (const id of ids) await vectorIndex.remove('episodic', id).catch(() => {})
   },
 }

@@ -1,36 +1,50 @@
 const CACHE_NAME = 'sensei-runtime-assets-v1'
-const PYODIDE_ORIGIN = 'https://cdn.jsdelivr.net'
-const PYODIDE_PATH = '/pyodide/v0.29.5/full/'
-const PYPI_ORIGINS = new Set(['https://pypi.org', 'https://files.pythonhosted.org'])
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const CDN_ORIGIN = 'https://cdn.jsdelivr.net'
+const PYPI_INDEX_ORIGIN = 'https://pypi.org'
+const PYPI_FILES_ORIGIN = 'https://files.pythonhosted.org'
+const INDEX_TTL_MS = 24 * 60 * 60 * 1000
 const CACHED_AT_HEADER = 'x-sensei-cached-at'
 const networkFetch = globalThis.fetch.bind(globalThis)
 
-function isRuntimeAsset(url: URL) {
-  if (url.origin === PYODIDE_ORIGIN) return url.pathname.startsWith(PYODIDE_PATH)
-  // micropip gets package metadata from PyPI and wheels from pythonhosted.org.
-  if (PYPI_ORIGINS.has(url.origin)) return true
-  // Vite emits PGlite's worker, JavaScript chunks, wasm and data beside /assets/.
-  return url.origin === self.location.origin && url.pathname.startsWith('/assets/')
+/** `/npm/<package>@<exact version>/…`, scoped or not. A version in the path means the bytes never change. */
+const VERSIONED_NPM = /^\/npm\/(?:@[^/]+\/)?[^/@]+@\d+\.\d+\.\d+[^/]*\//
+
+/**
+ * How long a download stays valid. `forever`: the URL names an exact version or a content hash, so the bytes can never
+ * change. `daily`: the answer changes over time (PyPI's list of releases). null: not cached here.
+ * `public/sw.js` applies the same rules in the page; keep the two in step.
+ */
+function lifetimeOf(url: URL): 'forever' | 'daily' | null {
+  if (url.origin === CDN_ORIGIN) return url.pathname.startsWith('/pyodide/v') || VERSIONED_NPM.test(url.pathname) ? 'forever' : null
+  // micropip gets package metadata from PyPI and wheels from pythonhosted.org; a wheel's file name includes its version.
+  if (url.origin === PYPI_FILES_ORIGIN) return 'forever'
+  if (url.origin === PYPI_INDEX_ORIGIN) return 'daily'
+  // Vite emits hashed JavaScript chunks, wasm and data files under /assets/.
+  if (url.origin === self.location.origin && url.pathname.startsWith('/assets/')) return 'forever'
+  return null
 }
 
-/** Cache immutable runtime downloads only; leave requests and responses outside these paths untouched. */
+/** Cache runtime downloads that name their version; leave requests and responses outside these rules untouched. */
 export async function fetchRuntimeAsset(input: RequestInfo | URL, init?: RequestInit) {
   const request = new Request(input, init)
-  const url = new URL(request.url)
-  if (request.method !== 'GET' || !isRuntimeAsset(url) || typeof caches === 'undefined') return networkFetch(request)
+  const lifetime = lifetimeOf(new URL(request.url))
+  // Range requests get partial answers, which must not be stored as the whole file.
+  if (request.method !== 'GET' || !lifetime || request.headers.has('range') || typeof caches === 'undefined') return networkFetch(request)
 
   const cache = await caches.open(CACHE_NAME)
   const cached = await cache.match(request)
   if (cached) {
+    if (lifetime === 'forever') return cached
     const cachedAt = Number(cached.headers.get(CACHED_AT_HEADER))
-    if (Number.isFinite(cachedAt) && Date.now() - cachedAt < CACHE_TTL_MS) return cached
+    if (Number.isFinite(cachedAt) && Date.now() - cachedAt < INDEX_TTL_MS) return cached
     void cache.delete(request).catch(() => undefined)
   }
 
   const response = await networkFetch(request)
-  if (response.ok && (response.type === 'basic' || response.type === 'cors')) {
+  if (response.ok && response.status === 200 && (response.type === 'basic' || response.type === 'cors')) {
     const headers = new Headers(response.headers)
+    // The body is already decoded, so these would describe bytes that are no longer there.
+    for (const name of ['content-encoding', 'content-length', 'transfer-encoding']) headers.delete(name)
     headers.set(CACHED_AT_HEADER, String(Date.now()))
     // Runtime startup must not depend on Cache Storage quota or write speed.
     // In particular, wheel downloads can be large and cache writes may fail.

@@ -6,6 +6,7 @@ export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
+      setupFiles: ['./src/test-setup.ts'],
       server: {
         deps: { inline: ['@excalidraw/excalidraw', 'open-color'] },
       },

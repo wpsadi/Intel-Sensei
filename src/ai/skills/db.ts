@@ -18,4 +18,4 @@ export interface Skill {
   updatedAt: number
 }
 
-export const skillsStore = recordStore<Skill>(t.skills, { key: 'name' })
+export const skillsStore = recordStore<Skill>(t.skills)

@@ -1,7 +1,4 @@
-import { desc, eq } from 'drizzle-orm'
-
-import { getDb } from '@/db/client'
-import * as t from '@/db/schema'
+import { transaction } from '@/db/client'
 
 import { notify, uid } from './changes'
 import {
@@ -44,7 +41,7 @@ export const pagesRepo = {
   },
 
   async children(parentId: string) {
-    const rows = await pagesStore.list({ where: eq(t.notePages.parentId, parentId) })
+    const rows = await pagesStore.list({ where: { parentId } })
     return rows.filter((p) => !p.trashed).sort((a, b) => a.order - b.order)
   },
 
@@ -80,9 +77,7 @@ export const pagesRepo = {
   },
 
   async update(id: string, patch: Partial<Omit<Page, 'id'>>) {
-    const next = await (
-      await getDb()
-    ).transaction(async (tx) => {
+    const next = await transaction(async (tx) => {
       const current = await pagesStore.get(id, tx)
       if (!current) return
       const updated = { ...current, ...patch, updatedAt: Date.now() }
@@ -125,35 +120,31 @@ export const pagesRepo = {
 
   /** Moves a page and all of its descendants to (or out of) the trash. */
   async setTrashed(id: string, trashed: boolean) {
-    await (
-      await getDb()
-    ).transaction(async (tx) => {
+    await transaction(async (tx) => {
       const queue = [id]
       while (queue.length) {
         const current = queue.pop()!
         const page = await pagesStore.get(current, tx)
         if (!page) continue
         await pagesStore.put({ ...page, trashed, updatedAt: Date.now() }, tx)
-        queue.push(...(await pagesStore.keys(eq(t.notePages.parentId, current), tx)))
-        if (page.databaseId) queue.push(...(await pagesStore.keys(eq(t.notePages.parentId, page.databaseId), tx)))
+        queue.push(...(await pagesStore.keys({ parentId: current }, tx)))
+        if (page.databaseId) queue.push(...(await pagesStore.keys({ parentId: page.databaseId }, tx)))
       }
     })
     notify('pages', id)
   },
 
   async destroy(id: string) {
-    await (
-      await getDb()
-    ).transaction(async (tx) => {
+    await transaction(async (tx) => {
       const queue = [id]
       while (queue.length) {
         const current = queue.pop()!
         const page = await pagesStore.get(current, tx)
-        queue.push(...(await pagesStore.keys(eq(t.notePages.parentId, current), tx)))
+        queue.push(...(await pagesStore.keys({ parentId: current }, tx)))
         if (page?.databaseId) {
-          queue.push(...(await pagesStore.keys(eq(t.notePages.parentId, page.databaseId), tx)))
+          queue.push(...(await pagesStore.keys({ parentId: page.databaseId }, tx)))
           await databasesStore.remove(page.databaseId, tx)
-          await viewsStore.removeWhere(eq(t.noteViews.databaseId, page.databaseId), tx)
+          await viewsStore.removeWhere({ databaseId: page.databaseId }, tx)
         }
         await pagesStore.remove(current, tx)
       }
@@ -264,7 +255,7 @@ export const viewsRepo = {
   },
 
   async byOwner(ownerId: string) {
-    const rows = await viewsStore.list({ where: eq(t.noteViews.ownerId, ownerId) })
+    const rows = await viewsStore.list({ where: { ownerId } })
     return rows.sort((a, b) => a.order - b.order)
   },
 
@@ -362,7 +353,7 @@ export const chatMessagesRepo = {
   },
 
   async removeByChat(chatId: string) {
-    await chatMessagesStore.removeWhere(eq(t.noteChatMessages.chatId, chatId))
+    await chatMessagesStore.removeWhere({ chatId })
   },
 
   async remove(id: string) {
@@ -373,7 +364,7 @@ export const chatMessagesRepo = {
 /** Chats from the floating Sensei widget, newest first. */
 export const widgetChatsRepo = {
   async all() {
-    return widgetChatsStore.list({ orderBy: [desc(t.noteWidgetChats.updatedAt)] })
+    return widgetChatsStore.list({ orderBy: { column: 'updatedAt', direction: 'desc' } })
   },
 
   async get(id: string) {

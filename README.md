@@ -29,17 +29,17 @@ Configure provider keys in **Settings → AI providers**. Sensei calls the selec
 
 ## Terminal capabilities and semantic lookup
 
-Terminal agents expose `lookup_capability` for tasks they do not recognize. The `wiu` prefix is optional routing metadata for that lookup; it is removed before keyword or embedding search. Built-in entries cover LaTeX source validation, Python Excel workbooks, and Python PowerPoint workbooks. PowerPoint requests for LaTeX Beamer slides are routed to the LaTeX capability. Installed skills are searched semantically when a Gemini key is configured and fall back to keyword matching when it is not. Embeddings are created lazily and stored in the local PGlite `memory_vectors` table.
+Terminal agents expose `lookup_capability` for tasks they do not recognize. The `wiu` prefix is optional routing metadata for that lookup; it is removed before keyword or embedding search. Built-in entries cover LaTeX source validation, Python Excel workbooks, and Python PowerPoint workbooks. PowerPoint requests for LaTeX Beamer slides are routed to the LaTeX capability. Installed skills are searched semantically when a Gemini key is configured and fall back to keyword matching when it is not. Embeddings are created lazily and stored in the local IndexedDB `memory_vectors` store.
 
 The terminal's `latex --check file.tex` command validates balanced braces and `\begin`/`\end` environments. To compile a PDF in this browser, run `latex --enable-swiftlatex` once and then `latex --swiftlatex file.tex`; the command writes `file.pdf` beside the source. `lookup_capability` accepts `wiu enable SwiftLaTeX` as a lookup query, but `wiu` is metadata rather than a shell command.
 
 The browser compiler uses the official SwiftLaTeX PdfTeX WASM runtime shipped in `public/swiftlatex` (EPL-2.0 or GPL-2.0 with the Classpath Exception; see `NOTICE.md`). It fetches missing TeX packages from SwiftLaTeX's configured TeX Live endpoint as needed.
 
-For pgvector, `<=>` returns cosine distance. Sensei reports cosine similarity as `1 - distance`, clamped to `[-1, 1]`: identical vectors score `1`, orthogonal vectors score about `0`, and opposite vectors score `-1`. Queries are ordered by ascending distance, and the database worker pages through matches so app scope filtering does not hide relevant results.
+Semantic search compares embeddings by cosine similarity in the browser: identical vectors score `1`, orthogonal vectors about `0`, and opposite vectors `-1`. Results are ordered best first, and callers page through matches so app scope filtering does not hide relevant results.
 
 ## Data and privacy
 
-Sensei is client-side first. App records are stored locally in browser storage using PGlite in IndexedDB; files use browser Cache Storage, and preferences and API keys use localStorage. There is no application server or account service configured in this repository. Provider requests send the relevant prompts, files, or audio to the selected external service. Firecrawl receives URLs and search or scrape requests when those tools are used.
+Sensei is client-side first. App records are stored locally in one IndexedDB database (`sensei-storage`); files use browser Cache Storage (a service worker also keeps the app's own files, the Python runtime and its packages on the device, so later visits start from disk and work offline), and preferences and API keys use localStorage. There is no application server or account service configured in this repository. Provider requests send the relevant prompts, files, or audio to the selected external service. Firecrawl receives URLs and search or scrape requests when those tools are used.
 
 Settings can encrypt stored app data in this browser with a password. A password lock by itself does not encrypt data. Exports contain readable, unencrypted data even when storage encryption is enabled; API keys are excluded unless you opt in to exporting them. Keep backups somewhere safe.
 
@@ -70,5 +70,5 @@ npm run preview      # Serve the production build locally
 - `src/features/` — domain features such as Ask Sensei, notes, settings, design, 3D, and vault/security
 - `src/ai/` — model providers, inference, tools, memory, skills, and the browser sandbox
 - `src/components/` — shared UI and feature components
-- `src/db/` — local PGlite database and schema migrations
+- `src/db/` — the IndexedDB database, its object stores and the record store
 - `src/hooks/`, `src/lib/`, `src/types/`, and `src/constants/` — shared code and contracts

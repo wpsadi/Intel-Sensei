@@ -1,83 +1,88 @@
-import { PGlite, type PGliteInterface } from '@electric-sql/pglite'
-import { vector } from '@electric-sql/pglite-pgvector'
-import { PGliteWorker } from '@electric-sql/pglite/worker'
-import { drizzle } from 'drizzle-orm/pglite'
+import { TABLES, type Table } from './schema'
 
-import { MIGRATIONS } from './ddl'
+/** Raise this whenever `TABLES` gains a store or an index. The upgrade below only ever adds. */
+const DB_VERSION = 1
+const DB_NAME = 'sensei-storage'
 
-export type Db = ReturnType<typeof open>['db']
-/** What a query runs on: the database, or a transaction of it. */
-export type Executor = Db | Parameters<Parameters<Db['transaction']>[0]>[0]
+/** Passed to the steps of `transaction`; stores accept it where they accept "run in this group". */
+export interface Executor {
+  readonly transaction: true
+}
+const EXECUTOR: Executor = { transaction: true }
 
-const DATA_DIR = 'idb://sensei'
-
-function open() {
-  // Tabs share one worker-owned database. Where there are no workers (tests), a private in-memory one does.
-  const client: PGliteInterface =
-    typeof Worker === 'undefined'
-      ? new PGlite({ extensions: { vector } })
-      : new PGliteWorker(new Worker(new URL('./pglite.worker.ts', import.meta.url), { type: 'module' }), {
-          id: 'sensei-db',
-          dataDir: DATA_DIR,
-          // No `extensions` here: the worker loads pgvector (see pglite.worker.ts); a client cannot load a bundle.
-        })
-  return { client, db: drizzle({ client: client as PGlite }) }
+/** Settles with an IndexedDB request's result. */
+export function request<T>(source: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    source.onsuccess = () => resolve(source.result)
+    source.onerror = () => reject(source.error ?? new Error('IndexedDB request failed'))
+  })
 }
 
-async function migrate(client: PGliteInterface) {
-  await client.exec('CREATE TABLE IF NOT EXISTS _migrations (version integer PRIMARY KEY)')
-  const done = await client.query<{ version: number }>('SELECT version FROM _migrations')
-  const applied = new Set(done.rows.map((row) => row.version))
-  for (const [index, sql] of MIGRATIONS.entries()) {
-    if (applied.has(index)) continue
-    await client.exec(sql)
-    await client.query('INSERT INTO _migrations (version) VALUES ($1) ON CONFLICT DO NOTHING', [index])
+/** Settles once a transaction has committed. */
+export function committed(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+  })
+}
+
+function upgrade(db: IDBDatabase, tx: IDBTransaction) {
+  for (const table of TABLES) {
+    const store = db.objectStoreNames.contains(table.name)
+      ? tx.objectStore(table.name)
+      : db.createObjectStore(table.name, { keyPath: table.key })
+    for (const column of table.indexes) if (!store.indexNames.contains(column)) store.createIndex(column, column)
   }
 }
 
-let ready: Promise<{ client: PGliteInterface; db: Db }> | null = null
-let legacy: Promise<number> = Promise.resolve(0)
+let opening: Promise<IDBDatabase> | null = null
 
-function start() {
-  ready ??= (async () => {
-    const t0 = performance.now()
-    const opened = open()
-    await opened.client.waitReady
-    const t1 = performance.now()
-    await migrate(opened.client)
-    const t2 = performance.now()
-    // The password profile of the old database comes in before the app starts (the lock screen needs it); the rest of the
-    // old data is copied in the background below, so a slow or broken import can never keep the app from opening.
-    const { importLegacyData, importLegacyProfile } = await import('./legacy-import')
-    await importLegacyProfile(opened.client, opened.db)
-    console.info(
-      `[sensei-db] ready in ${Math.round(performance.now() - t0)}ms (PGlite start ${Math.round(t1 - t0)}ms, schema ${Math.round(t2 - t1)}ms)`,
-    )
-    legacy = importLegacyData(opened.client, opened.db).then((copied) => {
-      // The app has already read its data (empty): show what just arrived.
-      if (copied && typeof Worker !== 'undefined') {
-        console.info('[sensei-db] reloading to show the imported data')
-        window.location.reload()
+/** The database, opened on first use. Tests without IndexedDB get the error here, not at import. */
+export function getDb(): Promise<IDBDatabase> {
+  opening ??= new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB is not available in this browser.'))
+    const opened = indexedDB.open(DB_NAME, DB_VERSION)
+    opened.onupgradeneeded = () => upgrade(opened.result, opened.transaction!)
+    opened.onblocked = () => console.warn('[sensei-db] another tab is holding an older version open')
+    opened.onerror = () => reject(opened.error ?? new Error('Could not open the database'))
+    opened.onsuccess = () => {
+      const db = opened.result
+      // A newer version of the app in another tab needs to upgrade: step aside, and reopen on next use.
+      db.onversionchange = () => {
+        db.close()
+        opening = null
       }
-      return copied
-    })
-    return opened
-  })()
-  return ready
+      db.onclose = () => {
+        opening = null
+      }
+      resolve(db)
+    }
+  }).catch((error) => {
+    opening = null
+    throw error
+  })
+  return opening
 }
 
-/** Resolves once the old IndexedDB data has been copied in (and with how many records). For tests. */
-export async function whenLegacyImported() {
-  await start()
-  return legacy
+/** An object store of an opened database, for one operation. */
+export async function objectStore(table: Table, mode: IDBTransactionMode) {
+  const db = await getDb()
+  return db.transaction(table.name, mode).objectStore(table.name)
 }
 
-/** The Drizzle database. Every read and write in the app goes through this. */
-export async function getDb() {
-  return (await start()).db
-}
+let queue: Promise<unknown> = Promise.resolve()
 
-/** The raw PGlite client, for SQL Drizzle does not express (pgvector search). */
-export async function getClient() {
-  return (await start()).client
+/**
+ * Runs read-then-write steps one group at a time, in this tab and (where the browser has Web Locks) across tabs, so two
+ * of them cannot interleave their reads and writes. IndexedDB itself cannot hold one transaction open across the
+ * vault's asynchronous encryption, so each store operation is atomic and the group is serialised, not rolled back.
+ * Do not start another `transaction` inside one.
+ */
+export function transaction<T>(run: (tx: Executor) => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  const task = locks ? () => locks.request('sensei-db', () => run(EXECUTOR)) : () => run(EXECUTOR)
+  const result = queue.then(task, task)
+  queue = result.catch(() => undefined)
+  return result
 }

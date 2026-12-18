@@ -1,7 +1,3 @@
-import { asc } from 'drizzle-orm'
-
-import * as t from '@/db/schema'
-
 import { type UsageLog, usageStore } from './db'
 
 export { costOf, loadPrices } from './pricing'
@@ -42,7 +38,7 @@ export function recordSdkUsage(base: Pick<UsageEntry, 'provider' | 'model'>, usa
 }
 
 export async function listUsage(): Promise<UsageLog[]> {
-  return usageStore.list({ orderBy: [asc(t.usageLogs.at)] })
+  return usageStore.list({ orderBy: { column: 'at' } })
 }
 
 export async function clearUsage() {

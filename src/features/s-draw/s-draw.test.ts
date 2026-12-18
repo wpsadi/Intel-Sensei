@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
-import 'fake-indexeddb/auto'
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import type { ExcalidrawImperativeAPI, LibraryItems } from '@excalidraw/excalidraw/types'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-
-import { whenLegacyImported } from '@/db/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getDrawApi, getDrawContext, setDrawApi } from './bridge'
 import { readDrawWorkspace, writeDrawWorkspace } from './s-draw.db'
@@ -24,8 +21,7 @@ afterEach(async () => {
 })
 
 describe('S Draw workspace', () => {
-  beforeAll(() => whenLegacyImported(), 60000)
-  it('persists separate sheets, embedded image files, and library items in PGlite', async () => {
+  it('persists separate sheets, embedded image files, and library items in IndexedDB', async () => {
     await useDrawStore.getState().hydrate()
     const first = useDrawStore.getState().createSheet('Diagram')
     const second = useDrawStore.getState().createSheet('Notes')

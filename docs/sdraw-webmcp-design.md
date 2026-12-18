@@ -4,7 +4,7 @@ Design mode: autonomous, completing Stages 2–4 per isolated goal before schema
 
 ## Product evidence and scope
 
-The repository contains React 19, Excalidraw 0.18.1, `use-webmcp-tool`, a local drawing workspace store, the shared PGlite database, and a canvas bridge. S Note supplies the precedent for a floating Sensei widget and browser-mediated agent execution. The existing chat terminal uses a sandbox session. S Draw must render the package's full native editor rather than reproduce its toolbar or editing controls. Additional application controls provide sheets, a Sensei toggle, and a separate terminal toggle.
+The repository contains React 19, Excalidraw 0.18.1, `use-webmcp-tool`, a local drawing workspace store, the shared IndexedDB database, and a canvas bridge. S Note supplies the precedent for a floating Sensei widget and browser-mediated agent execution. The existing chat terminal uses a sandbox session. S Draw must render the package's full native editor rather than reproduce its toolbar or editing controls. Additional application controls provide sheets, a Sensei toggle, and a separate terminal toggle.
 
 Priorities derived from this application:
 
@@ -22,7 +22,7 @@ The remaining isolated journeys below cover navigation, export, and independent 
 | Local content       | Empty sheet; existing shapes and text; imported scene with images; many sheets; huge freehand or text elements |
 | Human focus         | No selection; selected elements; selected bound labels/connector groups; selection changed during a request    |
 | Agent conversation  | Fresh request; follow-up such as “do so”; previously listed element IDs; stale IDs after human edits           |
-| Persistence         | PGlite available; write failure; reload after successful save                                                  |
+| Persistence         | IndexedDB available; write failure; reload after successful save                                                  |
 | Tool access         | `document.modelContext` present; browser API unavailable; component unmounted                                  |
 
 No authentication, hardware telemetry, or account permissions are needed for the local editor. Remote model inference retains the application's existing provider configuration. Drawing operations are client-side only and must cross the WebMCP boundary rather than expose direct store mutation to the agent worker.

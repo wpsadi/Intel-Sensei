@@ -1,13 +1,10 @@
-import { desc } from 'drizzle-orm'
-
-import * as t from '@/db/schema'
 import { BLOB_BUCKETS, putBlob, readBlob } from '@/features/vault/blob'
 
 import { filesStore, uid } from './db'
 import type { FileMeta } from './types'
 
 /**
- * Opened and imported files: bytes go into the `s3d-files` Cache Storage bucket, metadata into the PGlite
+ * Opened and imported files: bytes go into the `s3d-files` Cache Storage bucket, metadata into the IndexedDB
  * `s3d_files` table. Nodes reference a file with a `s3d-file:<id>` src that is resolved to an object URL at render time.
  */
 const BUCKET = BLOB_BUCKETS[1]
@@ -28,7 +25,7 @@ export function kindOf(file: { name: string; type: string }): FileMeta['kind'] {
   return 'other'
 }
 
-/** Stores the bytes in the cache bucket and the metadata in PGlite. Resolves with the `s3d-file:` ref. */
+/** Stores the bytes in the cache bucket and the metadata in IndexedDB. Resolves with the `s3d-file:` ref. */
 export async function storeFile(file: Blob, name = (file as File).name ?? 'file', docId?: string) {
   const id = uid()
   await putBlob(BUCKET, keyFor(id), file, name)
@@ -77,7 +74,7 @@ export async function fileDataUrl(src: string) {
 }
 
 export async function listFiles() {
-  return filesStore.list({ orderBy: [desc(t.s3dFiles.lastOpenedAt)] })
+  return filesStore.list({ orderBy: { column: 'lastOpenedAt', direction: 'desc' } })
 }
 
 export async function getFileMeta(src: string) {

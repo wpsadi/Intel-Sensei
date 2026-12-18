@@ -18,4 +18,4 @@ export interface UsageLog {
   cacheWriteTokens?: number
 }
 
-export const usageStore = recordStore<UsageLog>(t.usageLogs, { key: 'id', columns: (log) => ({ at: log.at }) })
+export const usageStore = recordStore<UsageLog>(t.usageLogs, { columns: (log) => ({ at: log.at }) })

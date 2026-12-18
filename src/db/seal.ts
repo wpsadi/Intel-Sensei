@@ -6,14 +6,13 @@ import { vault } from '@/features/vault/vault'
 const ENC = '__enc'
 
 /**
- * A record as it goes into a `data` column: the record itself, or `{ __enc }` with the whole record encrypted when the
+ * A record as it goes into a `data` field: the record itself, or `{ __enc }` with the whole record encrypted when the
  * vault is encrypting. Read accepts both, so a half-finished migration, or data written before encryption was on,
  * keeps working.
  */
 export async function seal(value: unknown): Promise<unknown> {
   const json = serialize(value)
-  // jsonb rejects \u0000, which a pasted or scraped text can carry; it means nothing in a document.
-  if (!vault.encrypting) return JSON.parse(json.replace(/(?<!\\)((?:\\\\)*)\\u0000/g, '$1'))
+  if (!vault.encrypting) return JSON.parse(json)
   return { [ENC]: toBase64(await vault.encrypt(utf8(json))) }
 }
 

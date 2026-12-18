@@ -17,7 +17,7 @@ let cache: Skill[] = []
 let loaded: Promise<void> | null = null
 const notify = () => listeners.forEach((listener) => listener())
 
-/** Versions of capabilities that have an embedding in pgvector in this tab. */
+/** Versions of capabilities that have an embedding in the vector index in this tab. */
 const indexed = new Map<string, number>()
 let indexing = Promise.resolve()
 /** Deletions in flight when a skill is replaced. Searches wait for these so a
@@ -48,7 +48,7 @@ async function ensureCapabilityEmbeddings(skills: Skill[]) {
         const current = cache.find((item) => item.name === skill.name)
         if (!current || current.updatedAt !== skill.updatedAt || current.body !== skill.body || current.description !== skill.description)
           continue
-        // Embeddings are persisted in PGlite, so a reload should only create
+        // Embeddings are persisted in IndexedDB, so a reload should only create
         // vectors for new or edited skills.
         if (await vectorIndex.has('capability', skill.name)) {
           indexed.set(skill.name, skill.updatedAt)
@@ -182,7 +182,7 @@ export class Skills {
     await skillsStore.remove(name)
     indexed.delete(name)
     // Vector cleanup is best effort and should not make removing a local skill
-    // wait for a cold PGlite worker. A stale vector cannot resolve because the
+    // wait for the vector index. A stale vector cannot resolve because the
     // loader below no longer finds its skill.
     void vectorIndex.remove('capability', name).catch(() => {})
     cache = cache.filter((skill) => skill.name !== name)

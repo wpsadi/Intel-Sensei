@@ -1,100 +1,104 @@
-import { and, eq, sql } from 'drizzle-orm'
-
 import { EMBEDDING_DIMENSIONS } from '@/constants/ai'
-import { type Executor, getDb } from '@/db/client'
+import { committed, getDb, request } from '@/db/client'
 import { memoryVectors } from '@/db/schema'
 
-import type { VectorKind } from '../types'
+import type { VectorKind, VectorRecord } from '../types'
 
 type Kind = VectorKind
 
 /**
- * Validate vectors before they reach pgvector. PGlite's error for a malformed
- * vector is difficult to act on, and a NaN or zero vector makes cosine scores
- * undefined. Keeping this check at the boundary also protects the SQL literal
- * used by search from non-finite values.
+ * Check a vector before it is stored or searched: a wrong size, a NaN or a zero vector makes cosine scores
+ * undefined, and is better refused here than found as a strange ranking later.
  */
-function valuesOf(vector: Float32Array) {
-  const values = Array.from(vector)
-  if (values.length !== EMBEDDING_DIMENSIONS)
-    throw new Error(`Embedding has ${values.length} dimensions; expected ${EMBEDDING_DIMENSIONS}.`)
-  if (values.some((value) => !Number.isFinite(value))) throw new Error('Embedding contains a non-finite value.')
+function check(vector: Float32Array) {
+  if (vector.length !== EMBEDDING_DIMENSIONS)
+    throw new Error(`Embedding has ${vector.length} dimensions; expected ${EMBEDDING_DIMENSIONS}.`)
   let norm = 0
-  for (const value of values) norm += value * value
+  for (const value of vector) {
+    if (!Number.isFinite(value)) throw new Error('Embedding contains a non-finite value.')
+    norm += value * value
+  }
   if (!Number.isFinite(norm)) throw new Error('Embedding norm is not finite.')
   if (norm === 0) throw new Error('Embedding cannot be the zero vector.')
-  return values
+  return Math.sqrt(norm)
 }
 
-const literal = (vector: Float32Array) => `[${valuesOf(vector).join(',')}]`
-
-/** pgvector cosine distance is `1 - cosine similarity`; clamp tiny floating
- * point drift so callers always receive a valid cosine score in [-1, 1]. */
-const cosineScore = (distance: unknown) => {
-  const value = Number(distance)
-  return Number.isFinite(value) ? Math.max(-1, Math.min(1, 1 - value)) : -1
+/** Cosine similarity of two vectors of the same size, clamped against floating point drift. */
+function cosine(a: Float32Array, normA: number, b: Float32Array) {
+  if (a.length !== b.length) return -1
+  let dot = 0
+  let normB = 0
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i]
+    normB += b[i] * b[i]
+  }
+  const score = dot / (normA * Math.sqrt(normB))
+  return Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : -1
 }
 
-/** Search over the saved embeddings, in pgvector: each kind has its own HNSW index, queried by cosine distance. */
+const store = async (mode: IDBTransactionMode) => {
+  const tx = (await getDb()).transaction(memoryVectors.name, mode)
+  return { tx, store: tx.objectStore(memoryVectors.name) }
+}
+
+/** Search over the saved embeddings: each is compared with the query by cosine similarity, in the browser. */
 export const vectorIndex = {
   /** Saves a vector, replacing the one the item had. */
-  async upsert(kind: Kind, refId: string, vector: Float32Array, ex?: Executor) {
-    valuesOf(vector)
-    const db = ex ?? (await getDb())
-    const row = { key: `${kind}:${refId}`, kind, refId, embedding: vector }
-    await db
-      .insert(memoryVectors)
-      .values(row)
-      .onConflictDoUpdate({ target: memoryVectors.key, set: { embedding: vector } })
+  async upsert(kind: Kind, refId: string, vector: Float32Array) {
+    check(vector)
+    const { tx, store: vectors } = await store('readwrite')
+    vectors.put({ key: `${kind}:${refId}`, kind, refId, vector: vector.slice() } satisfies VectorRecord)
+    await committed(tx)
   },
 
   async remove(kind: Kind, refId: string) {
-    await (await getDb()).delete(memoryVectors).where(eq(memoryVectors.key, `${kind}:${refId}`))
+    const { tx, store: vectors } = await store('readwrite')
+    vectors.delete(`${kind}:${refId}`)
+    await committed(tx)
   },
 
-  /** Whether an item already has a stored embedding. Useful for lazy
-   * backfills: vectors survive reloads, while an in-memory cache does not. */
+  /** Whether an item already has a stored embedding. Useful for lazy backfills: vectors survive reloads. */
   async has(kind: Kind, refId: string) {
-    const rows = await (
-      await getDb()
-    )
-      .select({ key: memoryVectors.key })
-      .from(memoryVectors)
-      .where(eq(memoryVectors.key, `${kind}:${refId}`))
-      .limit(1)
-    return rows.length > 0
+    const { store: vectors } = await store('readonly')
+    return (await request(vectors.count(`${kind}:${refId}`))) > 0
   },
 
   /**
-   * The nearest ids to the vector, best first. `score` is cosine similarity:
-   * 1 is identical and 0 is orthogonal. `offset` lets scoped callers page
-   * through the global index when early rows belong to another scope.
+   * The nearest ids to the vector, best first. `score` is cosine similarity: 1 is identical and 0 is orthogonal.
+   * `offset` lets scoped callers page through the global index when early rows belong to another scope.
    */
   async search(kind: Kind, vector: Float32Array, k = 10, offset = 0): Promise<{ refId: string; score: number }[]> {
-    valuesOf(vector)
+    const norm = check(vector)
     const count = Number.isFinite(k) ? Math.max(0, Math.floor(k)) : 0
     const skip = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0
     if (!count) return []
-    const distance = sql<number>`${memoryVectors.embedding} <=> ${literal(vector)}::vector`
-    const rows = await (
-      await getDb()
-    )
-      .select({ refId: memoryVectors.refId, distance })
-      .from(memoryVectors)
-      .where(and(eq(memoryVectors.kind, kind)))
-      .orderBy(distance)
-      .limit(count)
-      .offset(skip)
-    return rows.map((row) => ({ refId: row.refId, score: cosineScore(row.distance) }))
+    const { store: vectors } = await store('readonly')
+    const records = (await request(vectors.index('kind').getAll(IDBKeyRange.only(kind)))) as VectorRecord[]
+    return records
+      .map((record) => ({ refId: record.refId, score: cosine(vector, norm, record.vector) }))
+      .sort((a, b) => b.score - a.score || (a.refId < b.refId ? -1 : 1))
+      .slice(skip, skip + count)
   },
 
   async size(kind: Kind) {
-    const rows = await (
-      await getDb()
-    )
-      .select({ count: sql<number>`count(*)::int` })
-      .from(memoryVectors)
-      .where(eq(memoryVectors.kind, kind))
-    return rows[0]?.count ?? 0
+    const { store: vectors } = await store('readonly')
+    return request(vectors.index('kind').count(IDBKeyRange.only(kind)))
+  },
+
+  /** Every stored embedding, for backups. */
+  async all(): Promise<VectorRecord[]> {
+    const { store: vectors } = await store('readonly')
+    return (await request(vectors.getAll())) as VectorRecord[]
+  },
+
+  /** Saves embeddings from a backup, replacing any with the same key. Records of the wrong size are skipped. */
+  async putMany(records: VectorRecord[]) {
+    const valid = records.filter((record) => record.vector?.length === EMBEDDING_DIMENSIONS)
+    if (!valid.length) return
+    const { tx, store: vectors } = await store('readwrite')
+    for (const record of valid) {
+      vectors.put({ key: `${record.kind}:${record.refId}`, kind: record.kind, refId: record.refId, vector: record.vector.slice() })
+    }
+    await committed(tx)
   },
 }

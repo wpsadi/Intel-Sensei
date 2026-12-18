@@ -1,7 +1,3 @@
-import { eq } from 'drizzle-orm'
-
-import * as t from '@/db/schema'
-
 import { sessionStore } from '../db'
 import type { SessionNote } from '../types'
 
@@ -18,7 +14,7 @@ function requireChat(chatId: string) {
 export const sessionMemory = {
   async list(chatId: string) {
     requireChat(chatId)
-    const notes = await sessionStore.list({ where: eq(t.memorySession.chatId, chatId) })
+    const notes = await sessionStore.list({ where: { chatId } })
     return notes.sort((a, b) => a.createdAt - b.createdAt)
   },
 
@@ -40,7 +36,7 @@ export const sessionMemory = {
 
   async clear(chatId: string) {
     requireChat(chatId)
-    await sessionStore.removeWhere(eq(t.memorySession.chatId, chatId))
+    await sessionStore.removeWhere({ chatId })
   },
 
   /** This chat's notes as a block for the system prompt, or '' when there are none. */

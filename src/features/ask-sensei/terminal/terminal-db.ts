@@ -15,7 +15,7 @@ export interface TerminalSession {
   ops: SandboxOp[]
 }
 
-export const terminalStore = recordStore<TerminalSession>(t.terminalSessions, { key: 'chatId' })
+export const terminalStore = recordStore<TerminalSession>(t.terminalSessions)
 
 /** The terminal Sensei's own commands run in. It is always there, first. */
 export const AGENT_TERMINAL: TerminalTab = { id: 'agent', title: 'Sensei' }

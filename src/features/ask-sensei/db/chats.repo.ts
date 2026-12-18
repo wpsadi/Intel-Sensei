@@ -1,7 +1,4 @@
-import { asc, desc, eq } from 'drizzle-orm'
-
-import { getDb } from '@/db/client'
-import * as t from '@/db/schema'
+import { transaction } from '@/db/client'
 import { notify, uid } from '@/features/note/db/changes'
 import { chatMessagesStore, chatsStore } from '@/features/note/db/stores'
 import type { Chat, ChatMessage } from '@/features/note/db/types'
@@ -9,7 +6,7 @@ import type { Chat, ChatMessage } from '@/features/note/db/types'
 export const chatsRepo = {
   /** Newest conversation first. */
   async list() {
-    return chatsStore.list({ orderBy: [desc(t.noteChats.updatedAt)] })
+    return chatsStore.list({ orderBy: { column: 'updatedAt', direction: 'desc' } })
   },
 
   async create(title = 'New chat') {
@@ -22,14 +19,12 @@ export const chatsRepo = {
 
   /** Messages of one chat, oldest first. */
   async messages(chatId: string) {
-    return chatMessagesStore.list({ where: eq(t.noteChatMessages.chatId, chatId), orderBy: [asc(t.noteChatMessages.createdAt)] })
+    return chatMessagesStore.list({ where: { chatId }, orderBy: { column: 'createdAt' } })
   },
 
   /** Adds a message and bumps the chat so it sorts to the top of the list. */
   async append(chatId: string, role: ChatMessage['role'], content: string) {
-    const message = await (
-      await getDb()
-    ).transaction(async (tx) => {
+    const message = await transaction(async (tx) => {
       const chat = await chatsStore.get(chatId, tx)
       if (!chat) throw new Error(`Chat ${chatId} does not exist`)
       const now = Date.now()
@@ -51,10 +46,8 @@ export const chatsRepo = {
 
   /** Deletes a chat together with all of its messages. */
   async remove(chatId: string) {
-    await (
-      await getDb()
-    ).transaction(async (tx) => {
-      await chatMessagesStore.removeWhere(eq(t.noteChatMessages.chatId, chatId), tx)
+    await transaction(async (tx) => {
+      await chatMessagesStore.removeWhere({ chatId }, tx)
       await chatsStore.remove(chatId, tx)
     })
     notify('chats', chatId)
