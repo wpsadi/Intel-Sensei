@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { generateChatTitle } from '@/ai/inference/title'
 import { FIRECRAWL_INSTRUCTIONS, createFirecrawlMcpTools } from '@/ai/mcp/firecrawl'
 import { MEMORY_INSTRUCTIONS, createMemoryTool, memoryPrompt, memoryScope } from '@/ai/memory'
+import { OPERATING_RULES } from '@/ai/operating-rules'
 import { AI_MODELS, type ResolvedModel, thinkingSummary, toolSelectorChoice } from '@/ai/providers'
 import { holdSandbox } from '@/ai/sandbox/client'
 import { SANDBOX_INSTRUCTIONS, createSandboxTools } from '@/ai/sandbox/tools'
@@ -110,6 +111,7 @@ const instructions = (noteTitle: string | undefined, memory = '', skills = '', m
     noteTitle
       ? `The note on screen is "${noteTitle}". When the user says "this note" or "here", they mean it; block tools act on it when you pass no note.`
       : 'No note is open right now.',
+    OPERATING_RULES,
     ...NOTE_EDIT_INSTRUCTIONS,
     map,
     'Use webSearch for current or factual information from outside the notes, then write what you found into a note when asked.',

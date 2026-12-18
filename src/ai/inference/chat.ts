@@ -12,13 +12,14 @@ import {
   disposeScratchpad,
   memoryPrompt,
 } from '@/ai/memory'
+import { OPERATING_RULES } from '@/ai/operating-rules'
 import { AI_MODELS, languageModel, minimalThinking, thinkingSummary, toolSelectorChoice } from '@/ai/providers'
-import { createStepTimer } from '@/ai/step-timing'
 import { warmForFiles } from '@/ai/sandbox/attachments'
 import { holdSandbox } from '@/ai/sandbox/client'
 import { SANDBOX_INSTRUCTIONS, createSandboxTools } from '@/ai/sandbox/tools'
 import { applySkillCommand } from '@/ai/skills/invoke'
 import { SKILLS_INSTRUCTIONS, createSkillTools, skillsPrompt } from '@/ai/skills/tools'
+import { createStepTimer } from '@/ai/step-timing'
 import { ASK_INSTRUCTIONS, createAskTools } from '@/ai/tools/ask'
 import { EXPORT_INSTRUCTIONS, createExportFileTool, documentName } from '@/ai/tools/export-file'
 import { PLAN_INSTRUCTIONS, createPlanTools } from '@/ai/tools/plan'
@@ -59,7 +60,9 @@ Video and audio URLs must point directly to media files with a file extension (q
 For a random image, use ![Random photo](https://picsum.photos/800/600). The photo is random, so do not claim to know what it depicts.
 For a random or sample video, you can show [Big Buck Bunny — sample video](https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4).
 For random or sample audio, you can show [SoundHelix — sample music](https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3).
-These are externally hosted samples, not media you generated. For specific media, use a URL provided by the user or found with your web tools; do not invent URLs or claim to have viewed or verified media unless you actually have. Do not say this chat cannot display images or play video or audio. Playback starts when the user presses play.`
+These are externally hosted samples, not media you generated. For specific media, use a URL provided by the user or found with your web tools; do not invent URLs or claim to have viewed or verified media unless you actually have. Do not say this chat cannot display images or play video or audio. Playback starts when the user presses play.
+
+${OPERATING_RULES}`
 
 /**
  * Streams a conversation through the AI SDK with the provider picked for chat in Settings. `onText`
@@ -178,7 +181,8 @@ export async function chatWithSensei(
       const prepared = timer.preparing(stepNumber)
       const steered = (await scope?.takeSteers?.()) ?? []
       const lastCalls = steps.at(-1)?.toolCalls ?? []
-      const memoryStale = memoryCache === undefined || lastCalls.some((call) => call.toolName === 'memory' || call.toolName === 'scratchpad')
+      const memoryStale =
+        memoryCache === undefined || lastCalls.some((call) => call.toolName === 'memory' || call.toolName === 'scratchpad')
       const skillsStale = skillsCache === undefined || lastCalls.some((call) => call.toolName === 'create_skill')
       // Tool choice, memory and skills do not depend on each other, so they are read together, not one after another.
       const [activeTools, memory, skills] = await Promise.all([
