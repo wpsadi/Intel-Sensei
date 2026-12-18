@@ -7,6 +7,8 @@ import type { Page } from '../db/types'
 import { useNoteStore } from '../note.store'
 import { NOTE_TOOLS } from './note-tools'
 import { NoteTools } from './NoteTools'
+import { forgetRead } from './read-guard'
+import { workspaceMap } from './tools'
 
 // The editor extensions pull in Mermaid and KaTeX; these tests only touch plain text.
 vi.mock('./content', () => ({ docToText: (content: string) => (content.startsWith('{') ? 'Discussed the launch plan' : content) }))
@@ -46,6 +48,7 @@ const Harness = NoteTools
 
 describe('S-Note WebMCP tools', () => {
   beforeEach(() => {
+    for (const id of ['a', 'b', 'c', 'd']) forgetRead(id)
     Object.defineProperty(document, 'modelContext', { value: { registerTool: vi.fn().mockResolvedValue(undefined) }, configurable: true })
     useNoteStore.setState({
       ready: true,
@@ -90,6 +93,43 @@ describe('S-Note WebMCP tools', () => {
     const body = JSON.parse(result.content[0].text)
     expect(body).toMatchObject({ total_count: 1, page: 1, page_size: 10 })
     expect(body.notes[0]).toMatchObject({ id: 'a', title: 'Meeting notes' })
+  })
+
+  it('shows the tree of notes with ids so the agent can reach any page', async () => {
+    render(
+      <MemoryRouter>
+        <Harness />
+      </MemoryRouter>,
+    )
+    const top = JSON.parse((await call('list_notes', {})).content[0].text)
+    expect(top.outline).toContain('Meeting notes [a]')
+    expect(top.outline).toContain('  - Ideas [b]')
+    expect(top.outline).toContain('Locked plan [d]')
+    expect(top.outline).not.toContain('[c]')
+    const under = JSON.parse((await call('list_notes', { root: 'Meeting notes' })).content[0].text)
+    expect(under.outline).toBe('- Ideas [b]')
+  })
+
+  it('tells where a note sits in the tree', async () => {
+    render(
+      <MemoryRouter>
+        <Harness />
+      </MemoryRouter>,
+    )
+    const child = JSON.parse((await call('read_note', { note: 'b' })).content[0].text)
+    expect(child.parent).toEqual({ id: 'a', title: 'Meeting notes' })
+    const parent = JSON.parse((await call('read_note', { note: 'a' })).content[0].text)
+    expect(parent.parent).toBe('workspace (top level)')
+    expect(parent.sub_notes).toEqual([{ id: 'b', title: 'Ideas' }])
+  })
+
+  it('gives the agent a map of the workspace around the open note', () => {
+    const map = workspaceMap('b')
+    expect(map).toContain('"Meeting notes" [a] > "Ideas" [b]')
+    expect(map).toContain('Top level:')
+    expect(map).toContain('"Locked plan" [d]')
+    expect(map).toContain('ANY note')
+    expect(workspaceMap()).toContain('No note is open.')
   })
 
   it('requires a read before writing the body of a closed note', async () => {

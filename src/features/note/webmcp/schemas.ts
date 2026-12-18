@@ -19,6 +19,11 @@ export const searchNotes = z.object({
   page,
 })
 
+export const listNotes = z.object({
+  root: note.optional().describe('Show the tree under this note (title or id). Omit to start at the top level of the workspace'),
+  depth: z.number().int().min(1).max(5).default(2).describe('How many levels of sub-notes to show'),
+})
+
 export const readNote = z.object({
   note,
   offset: z.number().int().min(0).default(0).describe('Character offset to continue a long note from next_offset'),
@@ -186,9 +191,7 @@ const blockContent = {
     ),
   items: z.array(z.string()).optional().describe('List items ("[x] " prefix = checked), toggle lines, column texts or tab titles'),
   rows: z.array(z.array(z.string())).optional().describe('Table cells row by row; the first row is the header'),
-  attrs: looseRecord(z.unknown())
-    .optional()
-    .describe('Block settings, e.g. {"language":"ts"}, {"src":url}, {"url":url}, {"icon":"🔥"}'),
+  attrs: looseRecord(z.unknown()).optional().describe('Block settings, e.g. {"language":"ts"}, {"src":url}, {"url":url}, {"icon":"🔥"}'),
 }
 
 export const listBlocks = z.object({

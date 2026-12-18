@@ -21,6 +21,7 @@ import { SNOTE_AGENT_CONTEXT_LIMIT } from '@/constants/ai'
 import { widgetChatsRepo } from '../db/repo'
 import type { ChatAttachment, ChatSearch, ChatToolStep, WidgetChat, WidgetMessage } from '../db/types'
 import { type NoteToolContext, buildNoteTools } from '../webmcp/note-tools'
+import { workspaceMap } from '../webmcp/tools'
 import { createPasteFileTool } from './paste-file'
 
 const LOG = '[Sensei widget]'
@@ -93,6 +94,8 @@ async function loadTools(ctx: () => NoteToolContext): Promise<ToolInfo[]> {
 
 /** How to read and edit notes safely. The text agent and the live voice call follow the same rules. */
 export const NOTE_EDIT_INSTRUCTIONS = [
+  'Notes are not limited to the one on screen. They form a tree (notes inside notes, and databases whose rows are notes). When the user mentions another note, a parent, a sub-note, or asks "what notes do I have", do not guess and do not say you cannot reach it: call list_notes for the tree (or search_notes to find by words), then pass that note\'s id or title as `note` to read_note, list_blocks, read_block or any edit tool. Database rows are notes too: get their ids from query_database or list_notes.',
+  'Work across notes when asked: read the notes involved first, then create_note with `inside` to put a note under a parent, move_notes to reorganize, and trash_notes to remove. Say which note you changed by title.',
   'A note\'s title is separate from its blocks. When a note is untitled (list_blocks or read_note says untitled) and you write content for it, give it a title with edit_note (title) instead of starting the body with a heading. If the user does not like the title, change it with edit_note, or pass title "" to clear it.',
   'To change part of a note, edit or convert that block in place with update_block (convert_to turns it into another kind, keeping its content) rather than deleting it and inserting a new one.',
   'Before changing a note, look at it first (list_blocks or read_note) so you edit the right place. Use block addresses exactly as list_blocks gives them.',
@@ -101,13 +104,14 @@ export const NOTE_EDIT_INSTRUCTIONS = [
   'Never delete notes forever unless the user clearly asks. If a tool says a name is ambiguous, ask the user which one.',
 ]
 
-const instructions = (noteTitle: string | undefined, memory = '', skills = '') =>
+const instructions = (noteTitle: string | undefined, memory = '', skills = '', map = '') =>
   [
     `You are Sensei, the assistant inside S-Note, the user's notes workspace. Help them read, write and organize notes using your tools. Keep replies short.`,
     noteTitle
       ? `The note on screen is "${noteTitle}". When the user says "this note" or "here", they mean it; block tools act on it when you pass no note.`
       : 'No note is open right now.',
     ...NOTE_EDIT_INSTRUCTIONS,
+    map,
     'Use webSearch for current or factual information from outside the notes, then write what you found into a note when asked.',
     "To put a file's text into a note, such as a PDF, prepare it in the sandbox (for example pdftotext guide.pdf guide.txt) and use paste_file: it writes the text itself, so do not retype it. Read the note first. Load the sandbox skill (load_skill) to see how to move images and files between notes and the sandbox.",
     SANDBOX_INSTRUCTIONS,
@@ -169,7 +173,10 @@ export const noteScreenMap = (noteTitle?: string) =>
       : 'No note is open in S-Note right now.',
     'You cannot see the note up front. Before you say what it contains, or change it, read it with list_blocks or read_note. A question that has nothing to do with the notes needs no tools.',
     ...NOTE_EDIT_INSTRUCTIONS,
-  ].join('\n\n')
+    workspaceMap(noteCtx.currentPageId),
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 
 const without = (live: Record<string, WidgetChat>, id: string) => {
   const { [id]: _, ...rest } = live
@@ -192,7 +199,12 @@ export async function sendSensei(text: string, base: WidgetChat | null, noteTitl
   }
   const picked = AI_MODELS.chat
   const assistantId = crypto.randomUUID()
-  const current = base ?? { id: crypto.randomUUID(), title: (question || attachments[0].name).slice(0, 40), messages: [], updatedAt: Date.now() }
+  const current = base ?? {
+    id: crypto.randomUUID(),
+    title: (question || attachments[0].name).slice(0, 40),
+    messages: [],
+    updatedAt: Date.now(),
+  }
   const history: WidgetMessage[] = [
     ...current.messages,
     { id: crypto.randomUUID(), role: 'user', content: question, ...(attachments.length && { attachments }) },
@@ -399,7 +411,7 @@ async function runSensei({
       key: picked.key,
       baseURL: picked.baseURL,
       model: picked.model,
-      instructions: instructions(noteTitle, memoryBlock, skillsBlock),
+      instructions: instructions(noteTitle, memoryBlock, skillsBlock, workspaceMap(noteCtx.currentPageId)),
       tools,
       // Notes, blocks, databases, files and web: the model picks the tools the request needs.
       toolSelect: {
@@ -407,6 +419,7 @@ async function runSensei({
         alwaysInclude: [
           'webSearch',
           'search_notes',
+          'list_notes',
           'read_note',
           'open_note',
           'list_blocks',

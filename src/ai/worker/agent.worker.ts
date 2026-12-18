@@ -18,6 +18,7 @@ import { MAX_AGENT_STEPS, stepNotice } from '../agent-limits'
 import { createStepTimer } from '../step-timing'
 import { catalogOf, createToolSelector, lastUserText } from '../tools/selector'
 import type { FromWorker, StreamPart, ToWorker } from './protocol'
+import { capToolResult } from './tool-result'
 
 /**
  * Runs agent model calls off the main thread. Tools still run on the main thread, since they change the app:
@@ -169,7 +170,7 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
         execute: (args: unknown, { toolCallId }: { toolCallId: string }) =>
           new Promise((resolve, reject) => {
             const callId = `${msg.runId}:${toolCallId}`
-            pendingTools.set(callId, { resolve, reject })
+            pendingTools.set(callId, { resolve: (value) => resolve(t.imageOutput ? value : capToolResult(value)), reject })
             post({ type: 'tool-exec', runId: msg.runId, callId, name, args })
           }),
         ...(t.imageOutput && {
@@ -194,7 +195,8 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
     ? createToolSelector({
         model: selectorChoice ? modelFor(selectorChoice) : model,
         // As little thinking as the provider allows: this is a short pick, and the first real step waits for it.
-        providerOptions: (selectorChoice ?? msg).provider === 'google' ? { google: { thinkingConfig: { thinkingLevel: 'minimal' } } } : undefined,
+        providerOptions:
+          (selectorChoice ?? msg).provider === 'google' ? { google: { thinkingConfig: { thinkingLevel: 'minimal' } } } : undefined,
         catalog: catalogOf(msg.tools),
         ...selectOptions,
         signal: controller.signal,
@@ -218,7 +220,8 @@ async function runPass(msg: Extract<ToWorker, { type: 'start' }>) {
       : (messages.map((m, i) =>
           i === messages.length - 1 ? { ...m, providerOptions: { ...m.providerOptions, ...ephemeral } } : m,
         ) as ModelMessage[])
-  const prepareProviderHistory = (messages: ModelMessage[]) => (msg.provider === 'openai' ? withoutOpenAIItemReferences(messages) : messages)
+  const prepareProviderHistory = (messages: ModelMessage[]) =>
+    msg.provider === 'openai' ? withoutOpenAIItemReferences(messages) : messages
   const prepareMessages = async ({
     messages: stepMessages,
     steps,

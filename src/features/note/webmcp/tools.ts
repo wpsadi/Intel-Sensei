@@ -113,11 +113,122 @@ export function searchNotes({ query, inside, favorites_only, in_trash, page }: z
   }
 }
 
+/* ------------------------------- hierarchy ------------------------------- */
+
+/** Notes are a tree: a note's sub-notes (a database page's rows are separate, see `rowsOf`). */
+const subNotesOf = (page: Page) => selectChildren(state(), page.id)
+const rowsOf = (page: Page) => (page.databaseId ? selectChildren(state(), page.databaseId) : [])
+const parentOf = (page: Page) => selectAncestry(state(), page.id).at(-2)
+const MAP_LINES = 150
+
+/** One line of the outline: title, id, what it is, and how much is under it. */
+function outlineLine(page: Page, depth: number, currentId: string | undefined) {
+  const rows = page.kind === 'database' ? rowsOf(page).length : 0
+  const subs = subNotesOf(page).length
+  const facts = [
+    page.kind === 'database' ? `database, ${rows} rows` : '',
+    subs ? `${subs} sub-notes` : '',
+    page.id === currentId ? 'OPEN NOW' : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+  return `${'  '.repeat(depth)}- ${titleOf(page)} [${page.id}]${page.title || page.kind === 'database' ? '' : ' (untitled)'}${facts ? ` (${facts})` : ''}`
+}
+
+/** The outline of a note's descendants, or of the whole workspace when there is no root. Capped, with a way to see the rest. */
+export function listNotes({ root, depth }: z.output<typeof S.listNotes>, currentId?: string) {
+  const top = root ? findPage(root) : undefined
+  if (top?.kind === 'database') {
+    const rows = rowsOf(top)
+    return {
+      root: brief(top),
+      kind: 'database',
+      row_count: rows.length,
+      rows: rows.slice(0, 40).map((row) => ({ id: row.id, title: titleOf(row) })),
+      hint: 'These are rows. Read one with read_note (by id); filter and read cells with query_database.',
+    }
+  }
+  const lines: string[] = []
+  let total = 0
+  const walk = (pages: Page[], level: number) => {
+    for (const page of pages) {
+      total++
+      if (lines.length < MAP_LINES) lines.push(outlineLine(page, level, currentId))
+      if (level + 1 < depth) walk(subNotesOf(page), level + 1)
+    }
+  }
+  walk(top ? subNotesOf(top) : selectChildren(state(), null), 0)
+  const here = currentId ? state().pages[currentId] : undefined
+  return {
+    root: top ? brief(top) : 'workspace (top level)',
+    open_now: here
+      ? { ...brief(here), parent: parentOf(here) ? { id: parentOf(here)!.id, title: titleOf(parentOf(here)!) } : 'workspace' }
+      : undefined,
+    outline: lines.length ? lines.join('\n') : '(no notes here)',
+    shown: lines.length,
+    total_shown_levels: total,
+    hint:
+      total > lines.length
+        ? 'Outline is cut off. Pass root (a note title or id) to see the part you need, or search_notes to find a note.'
+        : 'Pass root to look deeper under a note. Every note id here works in any tool that takes a note.',
+  }
+}
+
+/**
+ * What the agent is told about the workspace before it starts, so it knows where it is and what else exists: the open
+ * note's place in the tree and its neighbours, and the top level. Empty until the notes have loaded.
+ */
+export function workspaceMap(currentId?: string) {
+  const { ready, pages } = state()
+  if (!ready) return ''
+  const live = Object.values(pages).filter((page) => !page.trashed && page.parentType !== 'database')
+  const lines = [
+    `Your notes form a tree (${live.length} notes). Every note has an id. Any tool that takes "note" accepts the title or id of ANY note, not just the open one, and block tools edit other notes too (they open the note for you). Use list_notes to see the tree, search_notes to find notes by words, read_note to read one.`,
+  ]
+  const here = currentId ? pages[currentId] : undefined
+  if (here) {
+    const trail = selectAncestry(state(), here.id)
+    lines.push(`Open now: ${trail.map((page) => `"${titleOf(page)}" [${page.id}]`).join(' > ')}`)
+    const subs = subNotesOf(here)
+    if (subs.length)
+      lines.push(
+        `Its sub-notes: ${subs
+          .slice(0, 20)
+          .map((page) => `"${titleOf(page)}" [${page.id}]`)
+          .join(', ')}${subs.length > 20 ? `, and ${subs.length - 20} more` : ''}`,
+      )
+    const parent = parentOf(here)
+    const siblings = (parent && parent.kind !== 'database' ? subNotesOf(parent) : selectChildren(state(), null)).filter(
+      (page) => page.id !== here.id,
+    )
+    if (siblings.length && here.parentType !== 'database')
+      lines.push(
+        `Beside it (same parent): ${siblings
+          .slice(0, 15)
+          .map((page) => `"${titleOf(page)}" [${page.id}]`)
+          .join(', ')}${siblings.length > 15 ? `, and ${siblings.length - 15} more` : ''}`,
+      )
+  } else lines.push('No note is open.')
+  const roots = selectChildren(state(), null)
+  lines.push(
+    `Top level: ${
+      roots
+        .slice(0, 30)
+        .map((page) => `"${titleOf(page)}" [${page.id}]${subNotesOf(page).length ? ` (${subNotesOf(page).length} sub-notes)` : ''}`)
+        .join(', ') || 'none'
+    }${roots.length > 30 ? `, and ${roots.length - 30} more` : ''}`,
+  )
+  return lines.join('\n')
+}
+
 export function readNote({ note, offset }: z.output<typeof S.readNote>) {
   const page = findPage(note)
-  const children = selectChildren(state(), page.id).map(titleOf)
+  const children = subNotesOf(page)
+  const parent = parentOf(page)
   const base = {
     ...brief(page),
+    parent:
+      page.parentType === 'database' ? 'a row of a database' : parent ? { id: parent.id, title: titleOf(parent) } : 'workspace (top level)',
     untitled: page.title || page.kind === 'database' ? undefined : true,
     kind: page.kind,
     locked: page.locked || undefined,
@@ -138,7 +249,8 @@ export function readNote({ note, offset }: z.output<typeof S.readNote>) {
   const end = offset + READ_CHUNK
   return {
     ...base,
-    sub_notes: children.length ? children.slice(0, 15) : undefined,
+    sub_notes: children.length ? children.slice(0, 30).map((child) => ({ id: child.id, title: titleOf(child) })) : undefined,
+    sub_notes_more: children.length > 30 ? children.length - 30 : undefined,
     text: text.slice(offset, end) || '(empty)',
     next_offset: end < text.length ? end : undefined,
   }

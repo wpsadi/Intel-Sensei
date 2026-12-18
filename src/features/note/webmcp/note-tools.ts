@@ -15,6 +15,13 @@ const SEARCH_NOTES = {
   inputSchema: S.jsonSchema(S.searchNotes),
   annotations: READ,
 }
+const LIST_NOTES = {
+  name: 'list_notes',
+  description:
+    'Shows the tree of notes: sub-notes under a note, or the whole workspace from the top level, with ids, how many sub-notes each has, and which note is open. Use to see how notes are organised, find where something lives, or before moving notes; then pass any id to read_note, open_note or a block tool.',
+  inputSchema: S.jsonSchema(S.listNotes),
+  annotations: READ,
+}
 const READ_NOTE = {
   name: 'read_note',
   description:
@@ -144,6 +151,7 @@ export function buildNoteTools(ctx: () => NoteToolContext): ((typeof NOTE_TOOLS)
       fn(S.parseArgs(schema, args))
   return [
     { ...SEARCH_NOTES, execute: run(S.searchNotes, T.searchNotes) },
+    { ...LIST_NOTES, execute: run(S.listNotes, (args) => T.listNotes(args, ctx().currentPageId)) },
     { ...READ_NOTE, execute: run(S.readNote, T.readNote) },
     { ...OPEN_NOTE, execute: run(S.openNote, (args) => T.openNote(args, go)) },
     { ...CREATE_NOTE, execute: run(S.createNote, (args) => T.createNote(args, go)) },
@@ -166,6 +174,7 @@ export function buildNoteTools(ctx: () => NoteToolContext): ((typeof NOTE_TOOLS)
 /** Every tool definition, for schema export and tests. */
 export const NOTE_TOOLS = [
   SEARCH_NOTES,
+  LIST_NOTES,
   READ_NOTE,
   OPEN_NOTE,
   CREATE_NOTE,
